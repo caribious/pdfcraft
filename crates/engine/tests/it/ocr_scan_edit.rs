@@ -237,3 +237,33 @@ fn a_word_three_letters_shorter_takes_the_words_after_it_along() {
     let end = lines.iter().filter(|l| ["TRADE", "COMPANY", "B.V."].iter().any(|w| l.0.contains(w))).map(|l| l.2[2]).fold(0.0, f64::max);
     assert_eq!(dark(&after, [end + 2.0, ROW - 1.0, column_x() - 2.0, ROW + 10.0]), 0, "nothing is left where the line used to end");
 }
+
+#[test]
+fn one_word_for_the_whole_name_is_set_bold_at_its_own_width() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let block = block_starting(&s, id, "NORTHWIND");
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "CONTOSO".into(), style: Default::default() }).unwrap();
+    let after = render(&s, id);
+    let lines = lines(&s, id);
+    let word = lines.iter().find(|l| l.0.contains("CONTOSO")).expect("CONTOSO is drawn");
+    assert_eq!(word.1, "Helvetica-Bold", "bold stays bold");
+    let w = word.2[2] - word.2[0];
+    let want = bold_width("CONTOSO", VALUE_SIZE);
+    assert!((w - want).abs() < want * 0.1, "CONTOSO is set at its own width: {w} vs {want}");
+    let left_over = dark(&after, [word.2[2] + 2.0, ROW - 1.0, column_x() - 2.0, ROW + 10.0]);
+    assert_eq!(left_over, 0, "no ink of the old name is left after the new word");
+}
+
+#[test]
+#[ignore = "schrijft proefbestanden voor handmatig testen"]
+fn zz_write_proefscan() {
+    let Some((s, id)) = scanned_form() else { return };
+    let dir = std::env::var("PROEF_DIR").unwrap();
+    let mut viewer = Session::new();
+    let form = viewer.open("form.pdf", None, std::sync::Arc::new(form_pdf()), None).unwrap();
+    let drawn = PageRenderer::new(viewer.get(form).unwrap().bytes.clone(), Default::default()).render(RenderRequest { page: 0, scale: SCALE as f32, ..Default::default() });
+    let png = export::encode_png(drawn.width, drawn.height, &scanned_look(drawn.width, drawn.height, &drawn.rgba)).unwrap();
+    let scan = Session::new().create_from_images(&[("form.png".into(), png)]).unwrap();
+    std::fs::write(format!("{dir}/proefscan.pdf"), &*scan).unwrap();
+    std::fs::write(format!("{dir}/proefscan-ocr.pdf"), &*s.save_full_bytes(id).unwrap()).unwrap();
+}

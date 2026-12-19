@@ -399,12 +399,14 @@ impl Pages {
                         let order = self.take_order();
                         self.found.push((order, skipped));
                     }
-                    Some(Ok(mut shot)) => {
+                    Some(Ok(shot)) => {
                         let order = self.take_order();
                         match worker.zip(shot.image()).and_then(|(i, image)| pool.send(i, image, &self.inbox)) {
                             Some(id) => {
-                                // The worker has its own copy; drop this one.
-                                shot.take_image();
+                                // The worker reads its own copy, but this one stays: placing the
+                                // words measures their ink in it (tight boxes, bold, table rules
+                                // that are no words). Without it an edit set the text regular and
+                                // squeezed. At most one page per worker is held this way.
                                 self.reading.push((id, order, shot));
                             }
                             // No worker can take it: read it here, with the job's engines.

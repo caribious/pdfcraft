@@ -933,8 +933,8 @@ impl OcrShot {
         self.image.as_ref()
     }
 
-    /// Hand the image on (the web build sends it to a worker), keeping what placing the words
-    /// needs: the page's pixels need not stay in memory while the worker reads them.
+    /// Hand the image on. Placing words afterwards then can't measure their ink (tight boxes,
+    /// bold, table rules), so the web build keeps the image while its worker reads a copy.
     pub fn take_image(&mut self) -> Option<OcrImage> {
         self.image.take()
     }
