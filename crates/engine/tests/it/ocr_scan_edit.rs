@@ -261,9 +261,60 @@ fn zz_write_proefscan() {
     let dir = std::env::var("PROEF_DIR").unwrap();
     let mut viewer = Session::new();
     let form = viewer.open("form.pdf", None, std::sync::Arc::new(form_pdf()), None).unwrap();
-    let drawn = PageRenderer::new(viewer.get(form).unwrap().bytes.clone(), Default::default()).render(RenderRequest { page: 0, scale: SCALE as f32, ..Default::default() });
+    let drawn = PageRenderer::new(viewer.get(form).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+        page: 0,
+        scale: SCALE as f32,
+        ..Default::default()
+    });
     let png = export::encode_png(drawn.width, drawn.height, &scanned_look(drawn.width, drawn.height, &drawn.rgba)).unwrap();
     let scan = Session::new().create_from_images(&[("form.png".into(), png)]).unwrap();
     std::fs::write(format!("{dir}/proefscan.pdf"), &*scan).unwrap();
     std::fs::write(format!("{dir}/proefscan-ocr.pdf"), &*s.save_full_bytes(id).unwrap()).unwrap();
+}
+
+#[test]
+fn a_moved_scanned_word_leaves_its_place_and_shows_where_it_went() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let before = render(&s, id);
+    let block = block_starting(&s, id, "Holder");
+    let old = lines(&s, id).into_iter().find(|l| l.0.contains("Holder")).expect("Holder is read").2;
+    let ink_before = dark(&before, old);
+    assert!(ink_before > 20, "the scan shows Holder: {ink_before}");
+    // 40 points down on the form; the scan page has a unit per pixel.
+    let offset = [0.0, -40.0];
+    let in_user = [offset[0] * SCALE, offset[1] * SCALE];
+    s.apply(
+        id,
+        Edit::MoveObjects {
+            page: 0,
+            objects: vec![pdfcraft_edit::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Text, index: block }],
+            offset: in_user,
+        },
+    )
+    .unwrap();
+    let after = render(&s, id);
+    // The row's rule runs just under the word; above it nothing of Holder is left.
+    assert_eq!(dark(&after, [old[0], old[1] + 1.5, old[2], old[3]]), 0, "nothing of Holder is left where it was");
+    let new = [old[0] + offset[0], old[1] + offset[1], old[2] + offset[0], old[3] + offset[1]];
+    assert!(dark(&after, new) > ink_before / 3, "Holder shows where it was moved to");
+    let moved = lines(&s, id).into_iter().find(|l| l.0.contains("Holder")).expect("Holder is still text");
+    assert!((moved.2[1] - new[1]).abs() < 3.0, "the text moved along: {:?} vs {new:?}", moved.2);
+}
+
+#[test]
+fn two_scanned_words_moved_together_both_go() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let text = pdfcraft_engine::ObjectKind::Text;
+    let holder = block_starting(&s, id, "Holder");
+    let city = block_starting(&s, id, "City");
+    let at = |s: &Session, w: &str| lines(s, id).into_iter().find(|l| l.0.contains(w)).unwrap().2;
+    let (h0, c0) = (at(&s, "Holder"), at(&s, "City"));
+    let objects = vec![pdfcraft_edit::ObjectTarget { kind: text, index: holder }, pdfcraft_edit::ObjectTarget { kind: text, index: city }];
+    s.apply(id, Edit::MoveObjects { page: 0, objects, offset: [30.0 * SCALE, 0.0] }).unwrap();
+    let after = render(&s, id);
+    for (word, was) in [("Holder", h0), ("City", c0)] {
+        let now = at(&s, word);
+        assert!((now[0] - (was[0] + 30.0)).abs() < 1.0, "{word} moved 30 points right: {was:?} → {now:?}");
+        assert_eq!(dark(&after, [was[0], was[1] + 1.5, (was[2]).min(was[0] + 28.0), was[3] - 0.5]), 0, "nothing of {word} is left");
+    }
 }

@@ -34,6 +34,32 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             }
             Edit::EditTextBlock { page, block, text, style }
         }
+        // Moving an OCR word moved only the invisible text: the scanned word stayed where it
+        // was. Redraw each such paragraph first (the scan covered in the paper's colour, the
+        // text drawn in the ink's), then move it: the cover stays, the drawn text goes along.
+        Edit::MoveObjects { page, objects, offset } => {
+            let info = info.pages.get(page);
+            let blocks = editor.text_blocks(page).ok();
+            let reveals: Vec<Edit> = objects
+                .iter()
+                .filter(|o| o.kind == ObjectKind::Text)
+                .filter_map(|o| {
+                    let b = blocks.as_ref()?.get(o.index).filter(|b| b.invisible)?.clone();
+                    let (paper, ink) =
+                        crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info?, page, &b))
+                            .flatten()?;
+                    let style = pdfcraft_edit::BlockStyle { cover: Some(paper), color: Some(ink), ..Default::default() };
+                    Some(Edit::EditTextBlock { page, block: o.index, text: b.text.clone(), style })
+                })
+                .collect();
+            let moved = Edit::MoveObjects { page, objects, offset };
+            if reveals.is_empty() {
+                moved
+            } else {
+                let label = moved.label().to_string();
+                Edit::Batch { label, edits: reveals.into_iter().chain([moved]).collect() }
+            }
+        }
         other => other,
     })
 }
