@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rten_imageproc::{RectF, RotatedRect};
+use rten_imageproc::{BoundingRect, RectF, RotatedRect};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -224,7 +224,8 @@ impl Ocr {
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
     /// twice the detector's input along an axis whose text is small once shrunk to that input
     /// ([`crate::pitch`]) is detected in overlapping tiles ([`crate::tiles`]), each word kept by the
-    /// tile whose core holds its centre and moved back to page pixels.
+    /// tile whose core holds its centre and moved back to page pixels; a word wider than the overlap,
+    /// cut by both tiles' edges, is joined from its pieces ([`crate::tiles::stitch`]).
     fn detect_words(&self, rgb: &[u8], width: u32, height: u32, page: &ocrs::OcrInput) -> Result<Vec<RotatedRect>, OcrError> {
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let tiles = self.detector_input.map(|input| crate::tiles::tiles(width, height, input)).unwrap_or_default();
@@ -237,8 +238,10 @@ impl Ocr {
         if !crate::pitch::lines(rgb, width, height, channels, input).wants_tiles() {
             return self.engine.detect_words(page).map_err(|e| err(&e));
         }
-        let mut words = Vec::new();
-        for tile in &tiles {
+        // Every word every tile found, moved back to page pixels; `stitch` decides which are kept.
+        let mut found = Vec::new();
+        let mut seen = Vec::new();
+        for (index, tile) in tiles.iter().enumerate() {
             let pixels = crate::tiles::crop(rgb, width, channels, tile.crop)
                 .ok_or_else(|| OcrError::Recognize("a detection tile lies outside the page".into()))?;
             let source = ocrs::ImageSource::from_bytes(&pixels, (tile.width(), tile.height())).map_err(|e| err(&e))?;
@@ -246,13 +249,24 @@ impl Ocr {
             let (dx, dy) = (tile.crop[0] as f32, tile.crop[1] as f32);
             for word in self.engine.detect_words(&input).map_err(|e| err(&e))? {
                 let centre = word.center();
-                let (x, y) = (centre.x + dx, centre.y + dy);
-                if tile.owns(x, y) {
-                    words.push(RotatedRect::new(rten_imageproc::PointF::from_yx(y, x), word.up_axis(), word.width(), word.height()));
-                }
+                let up = word.up_axis();
+                let moved = RotatedRect::new(rten_imageproc::PointF::from_yx(centre.y + dy, centre.x + dx), up, word.width(), word.height());
+                let b = moved.bounding_rect();
+                // An axis-aligned box points its up axis straight along y.
+                seen.push(crate::tiles::Seen { tile: index, rect: [b.left(), b.top(), b.right(), b.bottom()], upright: up.x.abs() < 0.05 });
+                found.push(moved);
             }
         }
-        Ok(words)
+        Ok(crate::tiles::stitch(&tiles, &seen)
+            .into_iter()
+            .filter_map(|kept| match kept {
+                crate::tiles::Kept::Whole(i) => found.get(i).copied(),
+                crate::tiles::Kept::Joined { rect: [l, t, r, b], like } => {
+                    let joined = RotatedRect::from_rect(RectF::from_tlbr(t, l, b, r));
+                    Some(found.get(like).map_or(joined, |piece| joined.orient_towards(piece.up_axis())))
+                }
+            })
+            .collect())
     }
 }
 

@@ -102,6 +102,121 @@ pub(crate) fn crop(pixels: &[u8], width: u32, channels: usize, crop: [u32; 4]) -
     Some(out)
 }
 
+/// How close to a tile's cut edge, as a fraction of the word's height, a word's box may end and
+/// still count as cut off by it: the detector's boxes end a little short of the ink.
+const CUT_SLACK: f32 = 0.3;
+
+/// A word one tile found, moved back to page pixels: the tile's index, the word's box
+/// `[left, top, right, bottom]`, and whether it lies across the page (an axis-aligned box, so the
+/// box is the word's own).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Seen {
+    pub tile: usize,
+    pub rect: [f32; 4],
+    pub upright: bool,
+}
+
+/// What [`stitch`] keeps of the words the tiles found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Kept {
+    /// The word at this index of the input, as its tile found it.
+    Whole(usize),
+    /// Pieces of one word, cut by a tile's edge, joined into this box; `like` is one of the pieces,
+    /// whose orientation the joined word takes.
+    Joined { rect: [f32; 4], like: usize },
+}
+
+/// Whether `rect` ends at an edge of `tile` that is a cut through the page (not the page's own
+/// edge), give or take [`CUT_SLACK`].
+fn cut(tile: &Tile, rect: [f32; 4]) -> bool {
+    let slack = (rect[3] - rect[1]).max(1.0) * CUT_SLACK;
+    let [cl, ct, cr, cb] = tile.crop.map(|v| v as f32);
+    (tile.core[0].is_finite() && rect[0] - cl <= slack)
+        || (tile.core[1].is_finite() && rect[1] - ct <= slack)
+        || (tile.core[2].is_finite() && cr - rect[2] <= slack)
+        || (tile.core[3].is_finite() && cb - rect[3] <= slack)
+}
+
+/// Whether two boxes are the same word: they overlap along the line, and across it by at least
+/// half the lower one's height.
+fn same_word(a: [f32; 4], b: [f32; 4]) -> bool {
+    let along = a[2].min(b[2]) - a[0].max(b[0]);
+    let across = a[3].min(b[3]) - a[1].max(b[1]);
+    let height = (a[3] - a[1]).min(b[3] - b[1]);
+    along > 0.0 && height > 0.0 && across >= height * 0.5
+}
+
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// The root of `i` in a union-find `parent`, halving the path on the way.
+fn root(parent: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = parent.get(i) {
+        if p == i {
+            break;
+        }
+        let grand = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(i) {
+            *slot = grand;
+        }
+        i = p;
+    }
+    i
+}
+
+/// The words of the page from what each tile found (`seen`: every word of every tile, before any
+/// is dropped). A word wider than the overlap of two tiles is whole in neither: each tile cut it
+/// off at its own edge and the centre of each piece fell in that tile's own cell, so both pieces
+/// were kept and the word read as two (a title centred on the page came out "SCHEDU" + "HEDULE").
+/// Pieces cut by a tile's edge are joined with what another tile saw of the same word, into one
+/// box. Every other word is kept, as before, only by the tile whose cell holds its centre.
+pub(crate) fn stitch(tiles: &[Tile], seen: &[Seen]) -> Vec<Kept> {
+    let is_cut: Vec<bool> = seen.iter().map(|s| s.upright && tiles.get(s.tile).is_some_and(|t| cut(t, s.rect))).collect();
+    let mut parent: Vec<usize> = (0..seen.len()).collect();
+    for (i, a) in seen.iter().enumerate() {
+        for (j, b) in seen.iter().enumerate().skip(i.saturating_add(1)) {
+            let either_cut = is_cut.get(i).copied().unwrap_or(false) || is_cut.get(j).copied().unwrap_or(false);
+            if a.tile != b.tile && a.upright && b.upright && either_cut && same_word(a.rect, b.rect) {
+                let (ra, rb) = (root(&mut parent, i), root(&mut parent, j));
+                if let Some(slot) = parent.get_mut(ra.max(rb)) {
+                    *slot = ra.min(rb);
+                }
+            }
+        }
+    }
+    // (root, box, how many words) per group.
+    let mut groups: Vec<(usize, [f32; 4], usize)> = Vec::new();
+    for (i, s) in seen.iter().enumerate() {
+        let r = root(&mut parent, i);
+        match groups.iter_mut().find(|g| g.0 == r) {
+            Some(g) => {
+                g.1 = union(g.1, s.rect);
+                g.2 = g.2.saturating_add(1);
+            }
+            None => groups.push((r, s.rect, 1)),
+        }
+    }
+    let joined: Vec<[f32; 4]> = groups.iter().filter(|g| g.2 > 1).map(|g| g.1).collect();
+    let mut out: Vec<Kept> = groups.iter().filter(|g| g.2 > 1).map(|g| Kept::Joined { rect: g.1, like: g.0 }).collect();
+    for (i, s) in seen.iter().enumerate() {
+        let r = root(&mut parent, i);
+        if groups.iter().any(|g| g.0 == r && g.2 > 1) {
+            continue;
+        }
+        let [l, t, rt, b] = s.rect;
+        let (x, y) = ((l + rt) / 2.0, (t + b) / 2.0);
+        // A whole copy of a word two other pieces were joined into is that word again.
+        if joined.iter().any(|j| j[0] <= x && x <= j[2] && j[1] <= y && y <= j[3] && same_word(*j, s.rect)) {
+            continue;
+        }
+        if tiles.get(s.tile).is_some_and(|tile| tile.owns(x, y)) {
+            out.push(Kept::Whole(i));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +294,66 @@ mod tests {
             assert_eq!(owners, 1, "({x}, {y})");
         }
         assert!(t.iter().all(|tile| !tile.owns(f32::NAN, 10.0) && !tile.owns(10.0, f32::INFINITY)));
+    }
+
+    /// What tile `tile` of A4 at 300 dpi saw of a word: its box, cut by the tile's crop.
+    fn seen_by(t: &[Tile], tile: usize, word: [f32; 4]) -> Seen {
+        let [cl, ct, cr, cb] = t[tile].crop.map(|v| v as f32);
+        Seen { tile, rect: [word[0].max(cl + 1.0), word[1].max(ct + 1.0), word[2].min(cr - 1.0), word[3].min(cb - 1.0)], upright: true }
+    }
+
+    /// A title centred on the page and wider than the overlap: each top tile sees only its own
+    /// part, cut at its edge, and both parts' centres fall in their own cells. Kept as two words,
+    /// the editor showed "SCHEDU" over "HEDULE"; now they are one.
+    #[test]
+    fn a_word_wider_than_the_overlap_is_joined_from_its_two_pieces() {
+        let t = tiles(2480, 3508, INPUT);
+        let word = [1100.0, 500.0, 1400.0, 560.0];
+        let seen = [seen_by(&t, 0, word), seen_by(&t, 1, word)];
+        // Ownership alone kept both pieces.
+        assert!(seen.iter().all(|s| t[s.tile].owns((s.rect[0] + s.rect[2]) / 2.0, (s.rect[1] + s.rect[3]) / 2.0)));
+        assert_eq!(stitch(&t, &seen), vec![Kept::Joined { rect: word, like: 0 }]);
+    }
+
+    /// A word whole in both tiles of an overlap is not cut: one tile keeps it, as before.
+    #[test]
+    fn a_word_whole_in_both_tiles_is_kept_once() {
+        let t = tiles(2480, 3508, INPUT);
+        let word = [1190.0, 500.0, 1270.0, 560.0];
+        let seen = [seen_by(&t, 0, word), seen_by(&t, 1, word)];
+        assert_eq!(stitch(&t, &seen), vec![Kept::Whole(0)]);
+    }
+
+    /// A word one tile cut and the other saw whole comes out once, as the whole word.
+    #[test]
+    fn a_piece_beside_the_whole_word_is_not_a_second_word() {
+        let t = tiles(2480, 3508, INPUT);
+        let word = [1120.0, 500.0, 1200.0, 560.0];
+        let seen = [seen_by(&t, 0, word), seen_by(&t, 1, word)];
+        assert!(cut(&t[1], seen[1].rect) && !cut(&t[0], seen[0].rect));
+        assert_eq!(stitch(&t, &seen), vec![Kept::Joined { rect: word, like: 0 }]);
+    }
+
+    /// Words away from the cuts, pieces on different lines and turned text are left as they were.
+    #[test]
+    fn words_away_from_the_cuts_and_other_lines_stay_apart() {
+        let t = tiles(2480, 3508, INPUT);
+        let far = seen_by(&t, 0, [100.0, 100.0, 300.0, 160.0]);
+        let upper = seen_by(&t, 0, [1100.0, 500.0, 1400.0, 560.0]);
+        let lower = seen_by(&t, 1, [1100.0, 600.0, 1400.0, 660.0]);
+        assert_eq!(stitch(&t, &[far, upper, lower]), vec![Kept::Whole(0), Kept::Whole(1), Kept::Whole(2)]);
+        let mut turned = [seen_by(&t, 0, [1100.0, 500.0, 1400.0, 560.0]), seen_by(&t, 1, [1100.0, 500.0, 1400.0, 560.0])];
+        turned.iter_mut().for_each(|s| s.upright = false);
+        assert_eq!(stitch(&t, &turned), vec![Kept::Whole(0), Kept::Whole(1)]);
+    }
+
+    /// The same across the horizontal cut: a tall word on it is joined from top and bottom.
+    #[test]
+    fn a_word_on_the_horizontal_cut_is_joined_too() {
+        let t = tiles(2480, 3508, INPUT);
+        let word = [200.0, 1600.0, 400.0, 1910.0];
+        let seen = [seen_by(&t, 0, word), seen_by(&t, 2, word)];
+        assert_eq!(stitch(&t, &seen), vec![Kept::Joined { rect: word, like: 0 }]);
     }
 
     #[test]
