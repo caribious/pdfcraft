@@ -1,18 +1,41 @@
 #!/usr/bin/env bash
 # Zet de webbuild uit het release-zip in de R2-bucket caripdf-web (via wrangler, ingelogd account).
+# Alleen wat verandert gaat erheen: per bestand vergelijkt het de MD5 met de ETag die de live site
+# geeft (de Worker geeft R2's ETag door). Gelijk → overslaan. Uploads lopen met 4 tegelijk.
+# index.html (1,6 KB) gaat altijd mee: Cloudflare haalt bij HTML de ETag weg.
+#   bash upload.sh [zip]           uploaden
+#   DRY=1 bash upload.sh [zip]     alleen laten zien wat er zou gaan
+#   ALLES=1 bash upload.sh [zip]   alles opnieuw, zonder vergelijken
 set -euo pipefail
 cd "$(dirname "$0")"
+SITE="${SITE:-https://pdf.caribious.com}"
+BUCKET="${BUCKET:-caripdf-web}"
 ZIP="${1:-$(ls -t ../../../dist/release/pdfcraft-web-*.zip | head -1)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
-unzip -q "$ZIP" -d "$WORK"
-ROOT="$(find "$WORK" -mindepth 1 -maxdepth 1 -type d | head -1)"
+unzip -q "$ZIP" -d "$WORK/zip"
+ROOT="$(find "$WORK/zip" -mindepth 1 -maxdepth 1 -type d | head -1)"
 cd "$ROOT"
-# index.html als laatste, zodat de pagina pas naar de nieuwe bestanden wijst als die er staan.
-find . -type f ! -name '.*' ! -name '_headers' ! -name 'index.html' | sed 's|^\./||' | sort > "$WORK/lijst"
-echo index.html >> "$WORK/lijst"
-n=0
+
+# Wat moet erheen? index.html apart: die gaat als laatste, als de bestanden waar hij naar wijst er staan.
+: > "$WORK/nodig"
+gelijk=0
 while read -r f; do
-  npx --yes wrangler@3 r2 object put "caripdf-web/$f" --file "$f" >/dev/null
-  n=$((n+1)); echo "[$n] $f"
-done < "$WORK/lijst"
+  if [ -z "${ALLES:-}" ]; then
+    live="$(curl -sfI "$SITE/$f" | tr -d '\r' | awk -F'"' 'tolower($0) ~ /^etag:/ {print $2}' || true)"
+    if [ -n "$live" ] && [ "$live" = "$(md5 -q "$f")" ]; then gelijk=$((gelijk+1)); continue; fi
+  fi
+  echo "$f" >> "$WORK/nodig"
+done < <(find . -type f ! -name '.*' ! -name '_headers' | sed 's|^\./||' | sort)
+
+grep -vx 'index.html' "$WORK/nodig" > "$WORK/eerst" || true
+n=$(wc -l < "$WORK/nodig" | tr -d ' ')
+echo "$gelijk bestanden al gelijk, $n te uploaden"
+[ "$n" -eq 0 ] && { echo "Niets te doen."; exit 0; }
+sed 's/^/  /' "$WORK/nodig"
+[ -n "${DRY:-}" ] && exit 0
+
+put() { npx --yes wrangler@3 r2 object put "$BUCKET/$1" --file "$1" >/dev/null 2>"$WORK/fout-${1//\//_}" && echo "✓ $1" || { echo "✗ $1"; cat "$WORK/fout-${1//\//_}" >&2; return 1; }; }
+export -f put; export BUCKET WORK
+xargs -P 4 -I{} bash -c 'put "$@"' _ {} < "$WORK/eerst"
+grep -qx 'index.html' "$WORK/nodig" && put index.html
 echo "Upload klaar: $n bestanden uit $(basename "$ZIP")"
