@@ -13,6 +13,7 @@ const WORD: [u32; 4] = [40, 40, 100, 60];
 /// A 200 × 100 pt "scan" on tinted paper, with OCR text over its word.
 fn scanned() -> (Session, pdfcraft_engine::DocId) {
     scanned_with(vec![PlacedWord {
+        bold: false,
         text: "John".into(),
         origin: [40.0, 40.0],
         across: [60.0, 0.0],
@@ -94,6 +95,7 @@ fn an_explicit_colour_is_kept_for_the_new_text() {
 fn scanned_word(text: &str, x0: f64, x1: f64, baseline: f64, size: f64) -> PlacedWord {
     let low = if text.chars().any(|c| "gjpqy".contains(c)) { 0.21 * size } else { 0.0 };
     PlacedWord {
+        bold: false,
         text: text.into(),
         origin: [x0, baseline - low],
         across: [x1 - x0, 0.0],
@@ -104,7 +106,15 @@ fn scanned_word(text: &str, x0: f64, x1: f64, baseline: f64, size: f64) -> Place
 }
 
 fn word(text: &str, x0: f64, x1: f64, baseline: f64) -> PlacedWord {
-    PlacedWord { text: text.into(), origin: [x0, baseline], across: [x1 - x0, 0.0], up: [0.0, 10.0], confidence: None, source: "ocrs".into() }
+    PlacedWord {
+        bold: false,
+        text: text.into(),
+        origin: [x0, baseline],
+        across: [x1 - x0, 0.0],
+        up: [0.0, 10.0],
+        confidence: None,
+        source: "ocrs".into(),
+    }
 }
 
 /// OCR words keep the scan's layout: a phrase is one paragraph, a value in the next table cell and

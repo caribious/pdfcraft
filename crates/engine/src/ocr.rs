@@ -989,7 +989,17 @@ impl OcrShot {
             );
             covered(bounds, &self.existing) < ALREADY_ON_PAGE
         });
-        let words = fresh.into_iter().map(|w| PlacedWord::place(w, to_user)).collect::<Vec<_>>();
+        // Each word's box tightened to its ink, and whether the ink is bold: a padded box set the
+        // text too large and then squeezed it to the word's width, and an edit redrew it so.
+        let words = fresh
+            .into_iter()
+            .map(|w| {
+                let ink = self.image.as_ref().and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect));
+                let Some(ink) = ink else { return PlacedWord::place(w, to_user) };
+                let tight = pdfcraft_ocr::Word { rect: ink.rect, ..w.clone() };
+                PlacedWord { bold: pdfcraft_ocr::ink::is_bold(&w.text, &ink), ..PlacedWord::place(&tight, to_user) }
+            })
+            .collect::<Vec<_>>();
         let mut notes = outcome.notes;
         // Only visible editable output needs display glyphs. Searchable output preserves
         // every Unicode character with empty Type3 programs and ToUnicode maps.
@@ -1612,6 +1622,7 @@ mod tests {
     #[test]
     fn page_suspects_are_the_low_band_words() {
         let word = |t: &str, c: Option<f32>| PlacedWord {
+            bold: false,
             text: t.into(),
             origin: [0.0; 2],
             across: [1.0, 0.0],
@@ -2022,6 +2033,7 @@ mod tests {
     #[test]
     fn low_confidence_pages_counts_the_batch_rule() {
         let word = |c: f32| PlacedWord {
+            bold: false,
             text: "w".into(),
             origin: [0.0; 2],
             across: [1.0, 0.0],
@@ -2063,6 +2075,7 @@ mod tests {
         // A word in the source page's user space, high on the page (the fixture's pages are
         // 200 x 300 pt, so the box stays inside them).
         let w = PlacedWord {
+            bold: false,
             text: "Editable".into(),
             origin: [20.0, 200.0],
             across: [120.0, 0.0],
@@ -2104,6 +2117,7 @@ mod tests {
         // user space, exactly as recognition left it.
         let (o, br, tl) = (info.view_to_user(20.0, 60.0), info.view_to_user(120.0, 60.0), info.view_to_user(20.0, 48.0));
         let w = PlacedWord {
+            bold: false,
             text: "Word".into(),
             origin: [f64::from(o[0]), f64::from(o[1])],
             across: [f64::from(br[0] - o[0]), f64::from(br[1] - o[1])],
@@ -2128,6 +2142,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = PlacedWord {
+            bold: false,
             text: "日本語".into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2155,6 +2170,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, line)| PlacedWord {
+                bold: false,
                 text: line.clone(),
                 origin: [20.0, 80.0 - 10.0 * i as f64],
                 across: [160.0, 0.0],
@@ -2185,8 +2201,15 @@ mod tests {
     fn searchable_unicode_rejects_excessive_or_non_finite_input_atomically() {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
-        let word =
-            PlacedWord { text: "日".into(), origin: [20.0, 80.0], across: [30.0, 0.0], up: [0.0, 5.0], confidence: None, source: "test".into() };
+        let word = PlacedWord {
+            bold: false,
+            text: "日".into(),
+            origin: [20.0, 80.0],
+            across: [30.0, 0.0],
+            up: [0.0, 5.0],
+            confidence: None,
+            source: "test".into(),
+        };
         let before = crate::tests::page_texts(&s, id);
         let mut non_finite = word.clone();
         non_finite.origin[0] = f64::NAN;
@@ -2206,8 +2229,15 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         let before = s.save_bytes(id).unwrap();
-        let word =
-            PlacedWord { text: "word".into(), origin: [20.0, 80.0], across: [30.0, 0.0], up: [0.0, 5.0], confidence: None, source: "test".into() };
+        let word = PlacedWord {
+            bold: false,
+            text: "word".into(),
+            origin: [20.0, 80.0],
+            across: [30.0, 0.0],
+            up: [0.0, 5.0],
+            confidence: None,
+            source: "test".into(),
+        };
         let page = |page, words| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() };
         let mut invalid = word.clone();
         invalid.origin[0] = f64::INFINITY;
@@ -2230,6 +2260,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let w = PlacedWord {
+            bold: false,
             text: "Привет".into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2261,6 +2292,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = |text: &str, y: f64, w: f64| PlacedWord {
+            bold: false,
             text: text.into(),
             origin: [20.0, y],
             across: [w, 0.0],
@@ -2311,6 +2343,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         let word = |text: &str| PlacedWord {
+            bold: false,
             text: text.into(),
             origin: [20.0, 250.0],
             across: [80.0, 0.0],
@@ -2340,6 +2373,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         let word = PlacedWord {
+            bold: false,
             text: "日本語のテキスト".into(),
             origin: [20.0, 250.0],
             across: [100.0, 0.0],

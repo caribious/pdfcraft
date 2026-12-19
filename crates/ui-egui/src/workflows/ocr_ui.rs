@@ -1260,6 +1260,7 @@ mod tests {
     /// A page of one confident word.
     fn one_word_page(confidence: Option<f32>, notes: Vec<String>) -> OcrPage {
         let word = pdfcraft_engine::ocr::PlacedWord {
+            bold: false,
             text: "scanned".into(),
             origin: [72.0, 700.0],
             across: [60.0, 0.0],

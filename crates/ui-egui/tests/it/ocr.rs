@@ -176,6 +176,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
             let id = app.views[0].id;
             let ph = app.session.get(id).unwrap().info.pages[0].height as f64;
             let words = vec![PlacedWord {
+                bold: false,
                 text: "Recognize".into(),
                 origin: [72.0, ph - 100.0],
                 across: [80.0, 0.0],
@@ -385,7 +386,15 @@ fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
 
 /// A placed word the review can hold (its box sits where a real one would).
 fn placed(text: &str, confidence: f32) -> PlacedWord {
-    PlacedWord { text: text.into(), origin: [40.0, 40.0], across: [50.0, 0.0], up: [0.0, 12.0], confidence: Some(confidence), source: "ocrs".into() }
+    PlacedWord {
+        bold: false,
+        text: text.into(),
+        origin: [40.0, 40.0],
+        across: [50.0, 0.0],
+        up: [0.0, 12.0],
+        confidence: Some(confidence),
+        source: "ocrs".into(),
+    }
 }
 
 /// The OCR Verify screen (Scan & OCR ▸ Correct recognized text) in the real shell: every
