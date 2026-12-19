@@ -1398,7 +1398,9 @@ pub(crate) fn glyph_rect(line: &TextLine) -> [f64; 4] {
 /// What covering the word in `rect` paints: scanned ink reaches a little past the recognised box,
 /// but not past `between`, the words on either side that stay. It always covers the word itself.
 pub(crate) fn cover_box(rect: [f64; 4], between: Option<[f64; 2]>) -> [f64; 4] {
-    let pad = ((rect[3] - rect[1]).abs() * 0.1).clamp(0.5, 2.0);
+    // In proportion to the letters, whatever the page's unit: a scan made into a page a point per
+    // pixel has letters forty units tall, and a fixed cap of 2 left the edge of a round letter.
+    let pad = (rect[3] - rect[1]).abs() * 0.1;
     let [left, right] = between.unwrap_or([f64::NEG_INFINITY, f64::INFINITY]);
     [(rect[0] - pad).max(left.min(rect[0])), rect[1] - pad, (rect[2] + pad).min(right.max(rect[2])), rect[3] + pad]
 }

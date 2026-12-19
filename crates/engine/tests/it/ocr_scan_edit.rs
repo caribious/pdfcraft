@@ -1,0 +1,239 @@
+//! Replacing words on a real scan, end to end: a form is drawn as a PDF, rendered at 300 dpi into
+//! a scan, read by the OCR models and edited as the app edits it (`Edit::EditTextBlock` with its
+//! default style, which covers the scanned words in the paper's colour). What must hold after an
+//! edit: the table's rules are whole, no ink of a replaced word is left, bold stays bold, and the
+//! words after a much shorter replacement close up. Needs the OCR models (`cargo xtask models`);
+//! skipped without them. Synthetic form only: no real document goes into these tests.
+
+use pdfcraft_engine::ocr::{Models, OcrSettings};
+use pdfcraft_engine::{Edit, Session, export};
+use pdfcraft_render::{PageRenderer, RenderRequest};
+
+/// Page size in points.
+const W: f64 = 420.0;
+const H: f64 = 160.0;
+/// The form's value row: its baseline, the rule under it and the column rule beside it (points,
+/// y up). The rule sits 3.5 pt under the capitals, the column rule 2 pt after the last word.
+const ROW: f64 = 112.0;
+const RULE_Y: f64 = 108.5;
+const VALUE_X: f64 = 120.0;
+const VALUE: &str = "NORTHWIND TRADING COMPANY B.V.";
+const VALUE_SIZE: f64 = 12.0;
+/// The scan's resolution, 300 dpi, in pixels per point of the form. The scan's page is as many
+/// points wide as the image has pixels, so a point of the scan's page is a pixel of the scan, and
+/// a position on the form is `SCALE` times as far on the scan.
+const SCALE: f64 = 300.0 / 72.0;
+
+/// The width of `text` in Helvetica-Bold at `size`.
+fn bold_width(text: &str, size: f64) -> f64 {
+    pdfcraft_fonts::Std14::HelveticaBold.text_width(text, size)
+}
+
+/// Where the column rule stands: 2 pt after the value.
+fn column_x() -> f64 {
+    VALUE_X + bold_width(VALUE, VALUE_SIZE) + 2.0
+}
+
+/// A one-page PDF of the form, written by hand: a frame, a rule under the value row, a column rule
+/// beside it, a regular label and a bold value, and a second row below.
+fn form_pdf() -> Vec<u8> {
+    let col = column_x();
+    let content = format!(
+        "1.2 w 10 10 {fw} {fh} re S\n\
+         10 {RULE_Y} m {right} {RULE_Y} l S\n\
+         {col} 10 m {col} 150 l S\n\
+         BT /R 11 Tf 20 {ROW} Td (Holder) Tj ET\n\
+         BT /B {VALUE_SIZE} Tf {VALUE_X} {ROW} Td ({VALUE}) Tj ET\n\
+         BT /R 11 Tf 20 88 Td (City) Tj ET\n\
+         BT /B {VALUE_SIZE} Tf {VALUE_X} 88 Td (SPRINGFIELD) Tj ET\n",
+        fw = W - 20.0,
+        fh = H - 20.0,
+        right = W - 10.0,
+    );
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R \
+             /Resources << /Font << /R 5 0 R /B 6 0 R >> >> >>"
+        ),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}
+
+/// `rgba` as a scanner gives it back: a little soft (a 3 × 3 blur) and speckled (a fixed noise, so
+/// every run reads the same scan), as the letters' edges are on a real scan.
+fn scanned_look(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let grey: Vec<f32> = rgba.chunks(4).map(|p| (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) / 3.0).collect();
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0.0;
+            for (dx, dy) in [(-1i64, -1i64), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                let (sx, sy) = ((x as i64 + dx).clamp(0, w as i64 - 1) as usize, (y as i64 + dy).clamp(0, h as i64 - 1) as usize);
+                sum += grey[sy * w + sx];
+            }
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let noise = if seed.is_multiple_of(500) { -40.0 } else { 0.0 };
+            let v = (sum / 9.0 * 0.98 + noise).clamp(0.0, 255.0) as u8;
+            out.extend([v, v, v, 255]);
+        }
+    }
+    out
+}
+
+/// The form as a 300 dpi scan with its OCR text layer, or `None` without the OCR models.
+fn scanned_form() -> Option<(Session, pdfcraft_engine::DocId)> {
+    if Models::find().is_none() {
+        eprintln!("skipped: OCR models not installed");
+        return None;
+    }
+    let mut viewer = Session::new();
+    let form = viewer.open("form.pdf", None, std::sync::Arc::new(form_pdf()), None).unwrap();
+    let drawn = PageRenderer::new(viewer.get(form).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+        page: 0,
+        scale: SCALE as f32,
+        ..Default::default()
+    });
+    assert!(drawn.error.is_none(), "{:?}", drawn.error);
+    let png = export::encode_png(drawn.width, drawn.height, &scanned_look(drawn.width, drawn.height, &drawn.rgba)).unwrap();
+    let mut s = Session::new();
+    let scan = s.create_from_images(&[("form.png".into(), png)]).unwrap();
+    let id = s.open("scan.pdf", None, scan, None).unwrap();
+    // Reads the scan and adds its text layer.
+    s.recognize_text(id, &[], OcrSettings { dpi: 300.0, ..Default::default() }).unwrap();
+    Some((s, id))
+}
+
+/// The scan's page at its own resolution (a pixel per point of the scan): width, height and RGBA.
+fn render(s: &Session, id: pdfcraft_engine::DocId) -> (u32, u32, Vec<u8>) {
+    let out =
+        PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(out.width, (W * SCALE).round() as u32, "the scan's page is its pixels");
+    (out.width, out.height, out.rgba.to_vec())
+}
+
+/// The text lines on the scan's page, with their boxes in the form's points.
+fn lines(s: &Session, id: pdfcraft_engine::DocId) -> Vec<(String, String, [f64; 4])> {
+    s.get(id).unwrap().text_lines(0).into_iter().map(|l| (l.text, l.base_font, l.rect.map(|v| v / SCALE))).collect()
+}
+
+/// How many pixels in the box `[x0, y0, x1, y1]` (points, y up) are dark.
+fn dark(page: &(u32, u32, Vec<u8>), [x0, y0, x1, y1]: [f64; 4]) -> usize {
+    let (w, h, rgba) = page;
+    let px = |v: f64| (v * SCALE).round().max(0.0) as u32;
+    let (left, right) = (px(x0), px(x1).min(*w));
+    let (top, bottom) = (px(H - y1), px(H - y0).min(*h));
+    (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| (x, y)))
+        .filter(|(x, y)| {
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i..i + 3].iter().all(|v| *v < 110)
+        })
+        .count()
+}
+
+/// The paragraph whose text starts with `start`.
+fn block_starting(s: &Session, id: pdfcraft_engine::DocId, start: &str) -> usize {
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    blocks
+        .iter()
+        .position(|b| b.text.starts_with(start))
+        .unwrap_or_else(|| panic!("no paragraph starts with {start:?}: {:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>()))
+}
+
+/// The rule under the value row and the column rule beside it, as boxes to count ink in.
+fn rules() -> [[f64; 4]; 2] {
+    let col = column_x();
+    [[VALUE_X, RULE_Y - 0.6, col - 1.0, RULE_Y + 0.6], [col - 0.6, RULE_Y + 2.0, col + 0.6, ROW + 12.0]]
+}
+
+#[test]
+fn a_rule_beside_a_word_is_no_word() {
+    let Some((s, id)) = scanned_form() else { return };
+    let text = &s.get(id).unwrap().text_blocks(0)[block_starting(&s, id, "NORTHWIND")].text;
+    assert_eq!(text.trim(), VALUE, "the column rule is not read into the phrase");
+}
+
+#[test]
+fn a_much_shorter_name_closes_up_and_leaves_the_rules_whole() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let before = render(&s, id);
+    let rule_ink = rules().map(|r| dark(&before, r));
+    assert!(rule_ink.iter().all(|n| *n > 20), "the rules show on the scan: {rule_ink:?}");
+
+    let block = block_starting(&s, id, "NORTHWIND");
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "ACME B.V.".into(), style: Default::default() }).unwrap();
+    let after = render(&s, id);
+
+    assert_eq!(rules().map(|r| dark(&after, r)), rule_ink, "the rules are as whole as before");
+    // The new text is set bold and ends well before where the long name ended; after it, up to the
+    // column rule, nothing of the scanned words is left.
+    let lines = lines(&s, id);
+    let acme = lines.iter().find(|l| l.0.contains("ACME")).expect("ACME is drawn");
+    assert_eq!(acme.1, "Helvetica-Bold", "bold stays bold");
+    let end = lines.iter().filter(|l| l.0.contains("ACME") || l.0.contains("B.V.")).map(|l| l.2[2]).fold(0.0, f64::max);
+    assert!(end < VALUE_X + bold_width("ACME B.V.", VALUE_SIZE) + 15.0, "B.V. closes up after ACME: the line ends at {end}");
+    let left_over = dark(&after, [end + 2.0, ROW - 1.0, column_x() - 2.0, ROW + 10.0]);
+    assert_eq!(left_over, 0, "no ink of the replaced words is left after the new text");
+}
+
+#[test]
+fn a_replaced_word_leaves_no_trace_of_its_first_letter() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let block = block_starting(&s, id, "NORTHWIND");
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "SOUTHWIND TRADING COMPANY B.V.".into(), style: Default::default() }).unwrap();
+    let after = render(&s, id);
+    // The scanned N's stem stood in the first point of the value; the new S starts there too, so
+    // only the strip just before the value is checked: it held the N's left edge and nothing else.
+    assert_eq!(dark(&after, [VALUE_X - 2.5, ROW - 1.0, VALUE_X - 0.3, ROW + 10.0]), 0, "no stem of the old N is left");
+    let lines = lines(&s, id);
+    let south = lines.iter().find(|l| l.0.contains("SOUTHWIND")).expect("SOUTHWIND is drawn");
+    assert_eq!(south.1, "Helvetica-Bold");
+    assert!(lines.iter().any(|l| l.0.contains("TRADING")), "the words it doesn't change stay");
+}
+
+#[test]
+fn a_word_a_letter_shorter_keeps_the_words_after_it_in_place() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let block = block_starting(&s, id, "NORTHWIND");
+    let company = |s: &Session| lines(s, id).iter().find(|l| l.0.contains("COMPANY")).map(|l| l.2[0]).expect("COMPANY is there");
+    let was = company(&s);
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "NORTHWIND TRADIN COMPANY B.V.".into(), style: Default::default() }).unwrap();
+    assert!((company(&s) - was).abs() < 0.5, "COMPANY stays where the scan has it: {was} → {}", company(&s));
+}
+
+#[test]
+fn a_word_three_letters_shorter_takes_the_words_after_it_along() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let block = block_starting(&s, id, "NORTHWIND");
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "NORTHWIND TRADE COMPANY B.V.".into(), style: Default::default() }).unwrap();
+    let lines = lines(&s, id);
+    let at = |word: &str| lines.iter().find(|l| l.0.contains(word)).map(|l| l.2).unwrap_or_else(|| panic!("{word} is there: {lines:?}"));
+    let (trade, company) = (at("TRADE"), at("COMPANY"));
+    assert!(company[0] - trade[2] < VALUE_SIZE * 0.6, "COMPANY follows TRADE at a word's space: {trade:?} {company:?}");
+    let after = render(&s, id);
+    assert!(rules().map(|r| dark(&after, r)).iter().all(|n| *n > 20), "the rules stay");
+    let end = lines.iter().filter(|l| ["TRADE", "COMPANY", "B.V."].iter().any(|w| l.0.contains(w))).map(|l| l.2[2]).fold(0.0, f64::max);
+    assert_eq!(dark(&after, [end + 2.0, ROW - 1.0, column_x() - 2.0, ROW + 10.0]), 0, "nothing is left where the line used to end");
+}
