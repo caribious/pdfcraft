@@ -3,6 +3,8 @@
 # Alleen wat verandert gaat erheen: per bestand vergelijkt het de MD5 met de ETag die de live site
 # geeft (de Worker geeft R2's ETag door). Gelijk → overslaan. Uploads lopen met 4 tegelijk.
 # index.html (1,6 KB) gaat altijd mee: Cloudflare haalt bij HTML de ETag weg.
+# De .wasm-bestanden gaan vooraf met brotli (stand 9) gecomprimeerd erheen: 114 MB wordt ±29 MB,
+# sneller te uploaden en zo ook bij de bezoeker. De Worker geeft ze door met Content-Encoding: br.
 #   bash upload.sh [zip]           uploaden
 #   DRY=1 bash upload.sh [zip]     alleen laten zien wat er zou gaan
 #   ALLES=1 bash upload.sh [zip]   alles opnieuw, zonder vergelijken
@@ -15,6 +17,10 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 unzip -q "$ZIP" -d "$WORK/zip"
 ROOT="$(find "$WORK/zip" -mindepth 1 -maxdepth 1 -type d | head -1)"
 cd "$ROOT"
+mkdir -p "$WORK/br"
+# Wat er werkelijk naar R2 gaat: de .wasm gecomprimeerd, de rest zoals hij is.
+bron() { case "$1" in *.wasm) echo "$WORK/br/${1//\//_}.br" ;; *) echo "$1" ;; esac; }
+while read -r f; do brotli -q 9 -c "$f" > "$(bron "$f")"; done < <(find . -type f -name '*.wasm' | sed 's|^\./||')
 
 # Wat moet erheen? index.html apart: die gaat als laatste, als de bestanden waar hij naar wijst er staan.
 : > "$WORK/nodig"
@@ -22,7 +28,7 @@ gelijk=0
 while read -r f; do
   if [ -z "${ALLES:-}" ]; then
     live="$(curl -sfI "$SITE/$f" | tr -d '\r' | awk -F'"' 'tolower($0) ~ /^etag:/ {print $2}' || true)"
-    if [ -n "$live" ] && [ "$live" = "$(md5 -q "$f")" ]; then gelijk=$((gelijk+1)); continue; fi
+    if [ -n "$live" ] && [ "$live" = "$(md5 -q "$(bron "$f")")" ]; then gelijk=$((gelijk+1)); continue; fi
   fi
   echo "$f" >> "$WORK/nodig"
 done < <(find . -type f ! -name '.*' ! -name '_headers' | sed 's|^\./||' | sort)
@@ -34,7 +40,9 @@ echo "$gelijk bestanden al gelijk, $n te uploaden"
 sed 's/^/  /' "$WORK/nodig"
 [ -n "${DRY:-}" ] && exit 0
 
-put() { npx --yes wrangler@3 r2 object put "$BUCKET/$1" --file "$1" >/dev/null 2>"$WORK/fout-${1//\//_}" && echo "✓ $1" || { echo "✗ $1"; cat "$WORK/fout-${1//\//_}" >&2; return 1; }; }
+put() {
+  case "$1" in *.wasm) set -- "$1" "$WORK/br/${1//\//_}.br" --content-encoding br ;; *) set -- "$1" "$1" ;; esac
+  npx --yes wrangler@3 r2 object put "$BUCKET/$1" --file "$2" "${@:3}" >/dev/null 2>"$WORK/fout-${1//\//_}" && echo "✓ $1" || { echo "✗ $1"; cat "$WORK/fout-${1//\//_}" >&2; return 1; }; }
 export -f put; export BUCKET WORK
 xargs -P 4 -I{} bash -c 'put "$@"' _ {} < "$WORK/eerst"
 grep -qx 'index.html' "$WORK/nodig" && put index.html

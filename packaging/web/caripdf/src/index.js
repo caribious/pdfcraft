@@ -49,8 +49,16 @@ export default {
     const obj = await env.BUCKET.get(key, { onlyIf: request.headers });
     if (obj === null) return new Response("Not found", { status: 404 });
     const headers = headersFor(key, obj);
+    // Vooraf gecomprimeerd (upload.sh zet de .wasm met brotli in R2): zo doorgeven, met de
+    // codering erbij, zonder dat Cloudflare het nog eens comprimeert. Elke browser die de app
+    // kan draaien, kent brotli.
+    const br = obj.httpMetadata && obj.httpMetadata.contentEncoding === "br";
+    if (br) {
+      headers.set("Content-Encoding", "br");
+      headers.set("Vary", "Accept-Encoding");
+    }
     // onlyIf faalde (If-None-Match klopt): geen body → 304.
     if (!("body" in obj)) return new Response(null, { status: 304, headers });
-    return new Response(request.method === "HEAD" ? null : obj.body, { headers });
+    return new Response(request.method === "HEAD" ? null : obj.body, br ? { headers, encodeBody: "manual" } : { headers });
   },
 };
