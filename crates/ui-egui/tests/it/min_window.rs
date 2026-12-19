@@ -49,11 +49,11 @@ fn the_command_search_and_document_buttons_follow_the_window_edge() {
 #[test]
 fn home_separates_cards_more_than_a_heading_from_its_tools() {
     let h = harness(egui::vec2(1280.0, 800.0));
-    let community = h.get_by_role_and_label(Role::Group, "Join the ArtCraft community").rect();
+    let intro = h.get_by_label("An open-source PDF workbench — local, private, and scriptable.").rect();
     let recommended = h.get_by_role_and_label(Role::Group, "Recommended tools");
     let title = recommended.get_by_role_and_label(Role::Label, "Recommended tools").rect();
     let grid = recommended.get_by_role_and_label(Role::ListBox, "Recommended tools").rect();
-    assert!(recommended.rect().top() - community.bottom() > grid.top() - title.bottom());
+    assert!(recommended.rect().top() - intro.bottom() > grid.top() - title.bottom());
 }
 
 #[test]
