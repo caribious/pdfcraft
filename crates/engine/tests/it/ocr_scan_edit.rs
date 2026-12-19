@@ -318,3 +318,29 @@ fn two_scanned_words_moved_together_both_go() {
         assert_eq!(dark(&after, [was[0], was[1] + 1.5, (was[2]).min(was[0] + 28.0), was[3] - 0.5]), 0, "nothing of {word} is left");
     }
 }
+
+/// After one scanned word was replaced, another still moves and leaves nothing behind.
+#[test]
+fn a_scanned_word_still_moves_after_another_was_replaced() {
+    let Some((mut s, id)) = scanned_form() else { return };
+    let name = block_starting(&s, id, "NORTHWIND");
+    s.apply(id, Edit::EditTextBlock { page: 0, block: name, text: "CONTOSO".into(), style: Default::default() }).unwrap();
+    let before = render(&s, id);
+    let old = lines(&s, id).into_iter().find(|l| l.0.contains("Holder")).expect("Holder is read").2;
+    let ink_before = dark(&before, old);
+    let block = block_starting(&s, id, "Holder");
+    let offset = [0.0, -40.0];
+    s.apply(
+        id,
+        Edit::MoveObjects {
+            page: 0,
+            objects: vec![pdfcraft_edit::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Text, index: block }],
+            offset: [offset[0] * SCALE, offset[1] * SCALE],
+        },
+    )
+    .unwrap();
+    let after = render(&s, id);
+    assert_eq!(dark(&after, [old[0], old[1] + 1.5, old[2], old[3]]), 0, "nothing of Holder is left where it was");
+    let new = [old[0] + offset[0], old[1] + offset[1], old[2] + offset[0], old[3] + offset[1]];
+    assert!(dark(&after, new) > ink_before / 3, "Holder shows where it was moved to");
+}

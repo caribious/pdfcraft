@@ -495,3 +495,152 @@ fn ocr_verify_screen_empty_walk() {
     h.run_steps(2);
     assert_eq!(h.state().ocr_verify.selected, None);
 }
+
+/// On a scan, after one OCR word was edited and closed by a click beside the page, another OCR word
+/// still moves by dragging it.
+#[test]
+fn an_ocr_word_still_moves_after_another_was_edited() {
+    use pdfcraft_engine::ocr::PlacedWord;
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "scan.pdf", None, scan()).unwrap();
+            let id = app.views[0].id;
+            let ph = app.session.get(id).unwrap().info.pages[0].height as f64;
+            // As on the form: the label and the (bold) value on one row.
+            let word = |text: &str, x: f64, w: f64, bold: bool| PlacedWord {
+                bold,
+                text: text.into(),
+                origin: [x, ph - 100.0],
+                across: [w, 0.0],
+                up: [0.0, 14.0],
+                confidence: None,
+                source: "ocrs".into(),
+            };
+            app.session.apply(id, Edit::AddOcrText { page: 0, words: vec![word("Holder", 72.0, 60.0, false), word("NORTHWIND", 250.0, 110.0, true), word("TRADING", 370.0, 90.0, true)] }).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "30").unwrap();
+            assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+            app
+        }
+    });
+    crate::support::settle(&mut h);
+    let blocks = |h: &Harness<'_, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().text_blocks(0)
+    };
+    let (r, k, ph) = {
+        let app = h.state();
+        let d = app.session.get(app.views[0].id).unwrap();
+        let r = app.views[0].page_screen_rect(0).unwrap();
+        (r, r.width() / d.info.pages[0].width, d.info.pages[0].height)
+    };
+    // The middle of a word's box, on screen.
+    let at = |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        }
+        h.run_steps(4);
+    };
+    let north = blocks(&h).into_iter().find(|b| b.text.starts_with("NORTHWIND")).unwrap();
+    click(&mut h, at(&north));
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("NORTHWIND TRADING"));
+    // Typed, as a user does: select all, then the new word.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text("Contoso".into()));
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Contoso"), "typed");
+    // Beside the page, on the canvas.
+    let beside = if r.right() + 40.0 < 1390.0 { egui::pos2(r.right() + 30.0, r.top() + 100.0) } else { egui::pos2(r.center().x, r.bottom() + 30.0) };
+    assert!(beside.y < 890.0, "{r:?}");
+    click(&mut h, beside);
+    crate::support::settle(&mut h);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the click beside closes it");
+    assert!(blocks(&h).iter().any(|b| b.text == "Contoso"), "the edit is applied: {:?}", blocks(&h).iter().map(|b| &b.text).collect::<Vec<_>>());
+    let before = blocks(&h).into_iter().find(|b| b.text == "Holder").unwrap();
+    let from = at(&before);
+    let to = from + egui::vec2(0.0, 60.0 * k);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=5 {
+        h.hover_at(from + (to - from) * (i as f32 / 5.0));
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(4);
+    crate::support::settle(&mut h);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the drag opens nothing");
+    let after = blocks(&h).into_iter().find(|b| b.text == "Holder").unwrap();
+    assert!((after.rect[1] - (before.rect[1] - 60.0)).abs() < 2.0, "Holder moves 60 pt down: {:?} → {:?}", before.rect, after.rect);
+}
+
+/// As [`an_ocr_word_still_moves_after_another_was_edited`], with the words read by OCR when Edit
+/// opens the scan, as the web build does.
+#[test]
+fn a_recognized_word_still_moves_after_another_was_edited() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    // The web e2e test's synthetic form: a 300 dpi scan of a made-up form, no text layer.
+    let pdf = include_bytes!("../../../../packaging/web/caripdf/e2e/proefscan.pdf").to_vec();
+    let mut h = edit_harness(pdf);
+    h.state_mut().set_option(&egui::Context::default(), "zoom", "30").unwrap();
+    assert!(h.execute("edit.edit_text"));
+    crate::support::settle(&mut h);
+    let blocks = |h: &Harness<'_, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().text_blocks(0)
+    };
+    let (r, k, ph) = {
+        let app = h.state();
+        let d = app.session.get(app.views[0].id).unwrap();
+        let r = app.views[0].page_screen_rect(0).unwrap();
+        (r, r.width() / d.info.pages[0].width, d.info.pages[0].height)
+    };
+    let at = |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+        }
+        h.run_steps(4);
+    };
+    let north = blocks(&h).into_iter().find(|b| b.text.starts_with("NORTHWIND")).expect("NORTHWIND is read");
+    click(&mut h, at(&north));
+    assert!(h.state().views[0].session.line_editor.is_some(), "the click opens it");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Text("CONTOSO".into()));
+    h.run_steps(4);
+    // Under the page, on the canvas.
+    let beside = egui::pos2(r.center().x, r.bottom() + 60.0);
+    assert!(beside.y < 890.0, "{r:?}");
+    click(&mut h, beside);
+    crate::support::settle(&mut h);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the click beside closes it");
+    let before = blocks(&h).into_iter().find(|b| b.text == "Holder").expect("Holder is read");
+    let from = at(&before);
+    let to = from + egui::vec2(0.0, 60.0 * k);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=5 {
+        h.hover_at(from + (to - from) * (i as f32 / 5.0));
+        h.run_steps(1);
+    }
+    h.drop_at(to);
+    h.run_steps(4);
+    crate::support::settle(&mut h);
+    let after = blocks(&h).into_iter().find(|b| b.text == "Holder").unwrap();
+    assert!((after.rect[1] - (before.rect[1] - 60.0)).abs() < 2.0, "Holder moves 60 pt down: {:?} → {:?}", before.rect, after.rect);
+}

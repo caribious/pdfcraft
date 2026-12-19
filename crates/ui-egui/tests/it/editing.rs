@@ -12624,3 +12624,25 @@ fn a_modified_click_away_from_a_cropped_picture_applies_its_crop() {
         assert!(keep.iter().zip(visible).all(|(a, b)| (a - b).abs() < 0.5), "{mods:?}: the crop is applied: {visible:?}");
     }
 }
+
+/// After a paragraph is edited and closed by a click beside it, another paragraph still moves by
+/// dragging it.
+#[test]
+fn a_paragraph_still_moves_after_another_was_edited_and_closed() {
+    let bytes = paragraph_drag_fixture("BT /F1 18 Tf 40 400 Td (Northwind) Tj ET BT /F1 18 Tf 40 300 Td (Holder) Tj ET", 0, 1);
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let (top, _) = paragraph_drag_points(&h, "Northwind", [0.0, 0.0]);
+    click_at(&mut h, top);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Northwind"), "the click opens it");
+    h.state_mut().views[0].session.line_editor.as_mut().unwrap().text = "Contoso".into();
+    h.run_steps(1);
+    // Beside the page: applies and closes the open paragraph.
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    click_at(&mut h, egui::pos2(page.center().x, page.bottom() + 40.0));
+    assert!(h.state().views[0].session.line_editor.is_none(), "the click beside closes it");
+    assert!(dragged_paragraphs(&h).iter().any(|b| b.text == "Contoso"), "the edit is applied");
+    let before = dragged_paragraphs(&h).into_iter().find(|b| b.text == "Holder").unwrap();
+    drag_paragraph(&mut h, "Holder", [0.0, -60.0]);
+    let after = dragged_paragraphs(&h).into_iter().find(|b| b.text == "Holder").unwrap();
+    assert!((after.rect[1] - (before.rect[1] - 60.0)).abs() < 1.5, "Holder moves 60 pt down: {:?} → {:?}", before.rect, after.rect);
+}
