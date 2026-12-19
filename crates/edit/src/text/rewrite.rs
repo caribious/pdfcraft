@@ -1357,6 +1357,40 @@ pub(crate) fn rewrite_block_from(
     Ok(LineEdit { substituted: font.substituted })
 }
 
+/// How far a word's letters reach above and below its baseline, in em: capitals, digits and
+/// ascenders to the cap height, else the x-height; only letters with a descender below the
+/// baseline. Keep in step with `ink_extent` in the OCR crate, which sets an OCR layer's words
+/// from the same split.
+pub(crate) fn letter_reach(text: &str) -> Option<(f64, f64)> {
+    if !text.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let tall = text
+        .chars()
+        .any(|c| c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii()));
+    let low = text.chars().any(|c| "gjpqy()[]{}|_,;".contains(c));
+    Some((if tall { 0.718 } else { 0.523 }, if low { -0.21 } else { 0.0 }))
+}
+
+/// The part of an OCR line's box its letters fill. The box of a standard font with no descriptor
+/// (an OCR layer's Helvetica) runs from 0.25 em below the baseline to 0.9 em above it
+/// (`pdfcraft_fonts::pdf` defaults), well past capitals with no descenders: covering all of it
+/// painted over a table rule a few points under a scanned word. Other text keeps its box.
+pub(crate) fn glyph_rect(line: &TextLine) -> [f64; 4] {
+    const LETTER_MARGIN: f64 = 0.08;
+    let [x0, y0, x1, y1] = line.rect;
+    let helvetica = matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold");
+    let Some((top, bottom)) = letter_reach(&line.text).filter(|_| helvetica && line.upright()) else { return line.rect };
+    let em = (y1 - y0) / (0.9 + 0.25);
+    let base = line.origin.baseline;
+    // A scan's letters reach a little past the font's, and their edges blur.
+    let (lo, hi) = (base + (bottom - LETTER_MARGIN) * em, base + (top + LETTER_MARGIN) * em);
+    if !(em.is_finite() && em > 0.0 && lo >= y0 - 0.01 && hi <= y1 + 0.01) {
+        return line.rect;
+    }
+    [x0, lo, x1, hi]
+}
+
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a
 /// rewritten invisible paragraph, drawn in the space whose CTM is `ctm`. Nothing for visible text.
 /// The paragraph's `q`/`Q` restores the rendering mode for the invisible text after it; one
@@ -1382,7 +1416,7 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
         let back = Matrix(ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it can't be covered in".into()))?;
         ops.push(Op::new("q", vec![]));
         ops.push(Op::new("rg", colour.map(n).to_vec()));
-        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(l.rect, style.cover_between)) {
+        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(glyph_rect(l), style.cover_between)) {
             let corners = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
             for (i, [x, y]) in corners.into_iter().enumerate() {
                 let (x, y) = back.apply(x, y);

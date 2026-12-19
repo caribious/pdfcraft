@@ -258,6 +258,25 @@ fn make_room(change: &Change, right: f64, boxes: &[[f64; 4]], squeezes: &mut BTr
     true
 }
 
+/// Whether a change that drew as far as `right` left too wide a gap before the word after it, so
+/// that word should be redrawn right after it: the opposite of [`make_room`]. A shorter name in
+/// place of a long one otherwise leaves the words after it standing apart, where the long one
+/// ended. Too wide is three quarters of a line's height (two letters or so) more than the gap the scan
+/// had there:
+/// a word a letter shorter keeps its neighbours where they are. A deletion, which draws nothing, keeps its gap (see the module's notes).
+fn close_gap(change: &Change, right: f64, boxes: &[[f64; 4]], redrawn: &mut BTreeSet<usize>) -> bool {
+    let (Some(last), Some(next)) = (change.runs.end.checked_sub(1).and_then(|run| boxes.get(run)), boxes.get(change.runs.end)) else {
+        return false;
+    };
+    let had = (next[0] - last[2]).max(0.0);
+    let slack = (next[3] - next[1]).abs() * 0.75;
+    if !(right.is_finite() && next[0] - right > had + slack) || redrawn.contains(&change.runs.end) {
+        return false;
+    }
+    redrawn.insert(change.runs.end);
+    true
+}
+
 /// Rewrite only the words `draft` changes in the invisible phrase `phrase`, or `None` when this
 /// edit is not one that can (it changes the formatting or the lines, the phrase is turned or
 /// right-to-left, or its words can't be told apart or kept in place): the caller then rewrites the
@@ -317,7 +336,8 @@ pub(crate) fn rewrite_changed_words(
         let mut again = false;
         for (change, right) in plan.iter().zip(&rights) {
             if let Some(right) = right {
-                again |= make_room(change, *right, &boxes, &mut squeezes, &mut redrawn);
+                again |= make_room(change, *right, &boxes, &mut squeezes, &mut redrawn)
+                    || (!change.text.is_empty() && close_gap(change, *right, &boxes, &mut redrawn));
             }
         }
         if !again {
@@ -425,6 +445,18 @@ mod tests {
         let (again, squeezes, redrawn) = room_for(30.0);
         assert!(again && squeezes.is_empty());
         assert_eq!(redrawn, BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn a_much_shorter_word_takes_the_next_one_along() {
+        let mut redrawn = BTreeSet::new();
+        let one = Change { runs: 0..1, words: 0..1, text: "x".to_owned(), squeeze: None };
+        assert!(!close_gap(&one, 3.0, &BOXES, &mut redrawn), "a few letters shorter: the gap grows by less than a line");
+        let two = Change { runs: 0..2, words: 0..1, text: "x".to_owned(), squeeze: None };
+        assert!(close_gap(&two, 8.0, &BOXES, &mut redrawn), "two words for a short one: the next would stand apart");
+        assert_eq!(redrawn, BTreeSet::from([2]));
+        let last = Change { runs: 2..3, words: 2..3, text: "x".to_owned(), squeeze: None };
+        assert!(!close_gap(&last, 29.0, &BOXES, &mut BTreeSet::new()), "nothing comes after the last word");
     }
 
     #[test]

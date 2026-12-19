@@ -991,8 +991,10 @@ impl OcrShot {
         });
         // Each word's box tightened to its ink, and whether the ink is bold: a padded box set the
         // text too large and then squeezed it to the word's width, and an edit redrew it so.
+        // A table border read as a word ("|") is no word: it would join the words beside it.
         let words = fresh
             .into_iter()
+            .filter(|w| !self.image.as_ref().is_some_and(|image| pdfcraft_ocr::ink::is_rule(image, w.rect)))
             .map(|w| {
                 let ink = self.image.as_ref().and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect));
                 let Some(ink) = ink else { return PlacedWord::place(w, to_user) };
