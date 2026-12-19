@@ -3911,9 +3911,9 @@ fn opening_a_paragraph_leaves_the_page_as_it_is() {
     assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("White on a banner"));
 }
 
-/// A quick click (press and release in one frame) from an open, unchanged paragraph straight into
-/// another one: in no frame does the first paragraph lose its text, and the new editor's frame
-/// never spans the first one (it took the first paragraph's measured extent for a frame).
+/// A quick click (press and release in one frame) from an open, unchanged paragraph on another one:
+/// in no frame does the first paragraph lose its text, and no editor's frame spans it. The click
+/// closes the open paragraph; the next opens the other.
 #[test]
 fn a_quick_click_into_another_paragraph_keeps_both_in_place() {
     let _gpu = gpu();
@@ -3973,13 +3973,17 @@ fn a_quick_click_into_another_paragraph_keeps_both_in_place() {
             }
         }
     }
-    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Bottom"));
+    assert!(h.state().views[0].session.line_editor.is_none(), "the click beside the open paragraph closes it");
+    click_at(&mut h, bottom.center());
+    crate::support::settle(&mut h);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Bottom"), "the next click opens it");
 }
 
-/// #2022: clicking straight into another text box while one is open for typing must apply the
-/// open paragraph first; the typed text used to be dropped with the editor that switched away.
+/// #2022: clicking on another text box while one is open for typing must apply the open paragraph;
+/// the typed text used to be dropped with the editor that switched away. That click closes it (on a
+/// scan nearly every spot beside a word is another word's box); the next opens the other box.
 #[test]
-fn switching_straight_to_another_box_applies_the_open_paragraph() {
+fn clicking_another_box_applies_and_closes_the_open_paragraph() {
     let bytes = source_font_fixture_with_text("BT /F1 24 Tf 20 220 Td (Top) Tj ET BT /F2 24 Tf 20 120 Td (Bottom) Tj ET");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -4010,7 +4014,10 @@ fn switching_straight_to_another_box_applies_the_open_paragraph() {
     assert_eq!(ed.text, "Top");
     h.state_mut().views[0].session.line_editor.as_mut().unwrap().text = "Top edited".into();
     h.run_steps(1);
-    // Click straight into the bottom box: the open paragraph is applied, and the bottom box opens.
+    // Click on the bottom box: the open paragraph is applied and closed, and nothing else opens.
+    click_at(&mut h, center(&blocks[1]));
+    assert!(h.state().views[0].session.line_editor.is_none(), "a click beside the open box closes it");
+    // The next click opens the bottom box.
     click_at(&mut h, center(&blocks[1]));
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();

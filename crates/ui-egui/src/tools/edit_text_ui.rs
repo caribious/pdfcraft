@@ -951,7 +951,6 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
 
 /// A click on paragraph `block` of `page`.
 fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) -> Option<Edit> {
-    let blocks = page_blocks(session, doc, page);
     session.image_selection = None;
     // Text being typed is finished first; text that can't be drawn stays where it is being typed (#125).
     let mut finished = None;
@@ -962,17 +961,19 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         finished = session.content.finish_draft(doc.added());
         session.content.selected = None;
     }
-    // A click that moves the editor to another paragraph applies the open one first, so its typed
-    // text is not dropped with the switched-away editor (#2022). A click on the open box's own frame
-    // keeps it open instead.
-    if session.line_editor.as_ref().is_some_and(|e| e.has_changes()) {
-        if session.line_editor.as_ref().is_some_and(|open| open.page == page && open.block == block) {
-            return finished;
+    // A click on another paragraph while one is open is a click away: it applies the open one (its
+    // typed text is not dropped, #2022) and closes it, and opens nothing. On a scanned page nearly
+    // every spot beside a word is another word's box, so opening that one made the editor impossible
+    // to leave by clicking beside it. The next click opens the other paragraph. A click on the open
+    // box's own frame keeps it open.
+    if let Some(open) = session.line_editor.as_ref() {
+        if open.page == page && open.block == block {
+            if open.has_changes() {
+                return finished;
+            }
+        } else {
+            return take_paragraph_edit(session).or(finished);
         }
-        let applied = take_paragraph_edit(session);
-        // The clicked box opens next frame, from the document with that edit applied.
-        session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
-        return applied.or(finished);
     }
     open_editor(session, doc, page, block, geo);
     finished
