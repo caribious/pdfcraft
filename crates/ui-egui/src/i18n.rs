@@ -558,12 +558,36 @@ pub fn t(s: &str) -> &str {
 /// translations use the English key name, never a plain command translation.
 pub fn key_name(s: &str) -> &str {
     let lang = current();
-    lang.i18n().get(lang.lang, "key", s).unwrap_or(s)
+    shown_name(lang.i18n().get(lang.lang, "key", s).unwrap_or(s))
 }
 
 /// Translate an English UI string; unknown strings come back unchanged.
 pub fn tr(lang: Lang, s: &str) -> &str {
-    lang.i18n().t(lang.lang, s)
+    shown_name(lang.i18n().t(lang.lang, s))
+}
+
+/// The name this build shows, in place of the upstream name.
+pub const SHOWN_NAME: &str = "CariPDF";
+const UPSTREAM_NAME: &str = "PdfCraft";
+
+/// `text` with the upstream name as this build shows it. The text comes back as it is when it
+/// doesn't name the app, which is nearly always; a text that does is made once and kept, as the
+/// interface's texts are a fixed set. The licence and attribution notices are not looked up here,
+/// and the links to the upstream project's pages keep its name: they are its pages.
+pub fn shown_name(text: &str) -> &str {
+    // Links to the upstream project's own pages say whose pages they are.
+    const UPSTREAM_PAGES: [&str; 2] = ["PdfCraft web page", "PdfCraft on GitHub"];
+    if !text.contains(UPSTREAM_NAME) || UPSTREAM_PAGES.contains(&text) {
+        return text;
+    }
+    static MADE: LazyLock<std::sync::Mutex<std::collections::HashMap<String, &'static str>>> = LazyLock::new(Default::default);
+    let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(shown) = made.get(text) {
+        return shown;
+    }
+    let shown: &'static str = Box::leak(text.replace(UPSTREAM_NAME, SHOWN_NAME).into_boxed_str());
+    made.insert(text.to_owned(), shown);
+    shown
 }
 
 /// How the layers below say their own sentences in the current language.
@@ -579,19 +603,19 @@ pub fn words(wording: &str) -> String {
 
 /// Like [`tr`], for an English string that needs a disambiguating `context`.
 pub fn tr_ctx<'a>(lang: Lang, context: &str, s: &'a str) -> &'a str {
-    lang.i18n().tc(lang.lang, context, s)
+    shown_name(lang.i18n().tc(lang.lang, context, s))
 }
 
 /// A string keyed by its command id, falling back to the translation of the English `label`. Only
 /// PdfCraft's own `@id` rows count ([`own_id`]).
 pub fn tr_id<'a>(lang: Lang, id: &str, label: &'a str) -> &'a str {
-    if own_id(lang, id, label) { lang.i18n().tid(lang.lang, id, label) } else { tr(lang, label) }
+    if own_id(lang, id, label) { shown_name(lang.i18n().tid(lang.lang, id, label)) } else { tr(lang, label) }
 }
 
 /// A platform service's message in the current language: its catalog id's row, else the translation of its English.
 pub fn platform_text(text: craft::platform::PlatformText) -> String {
     let lang = current();
-    lang.i18n().tid(lang.lang, text.key(), text.english).to_owned()
+    shown_name(lang.i18n().tid(lang.lang, text.key(), text.english)).to_owned()
 }
 
 /// Whether `lang` has PdfCraft's own `@id` row for `id` ([`Lang::has_own`]: command ids are each
@@ -693,7 +717,7 @@ pub fn menu_label(id: &str, label: &str) -> String {
 /// The form is the language's CLDR category; `{n}` is written in `0`–`9` without grouping or
 /// isolate marks, as PdfCraft always has.
 pub fn trn(lang: Lang, n: u64, one: &str, other: &str) -> String {
-    lang.i18n().trn_plain(lang.lang, n, one, other)
+    shown_name(&lang.i18n().trn_plain(lang.lang, n, one, other)).to_owned()
 }
 
 /// `name` lowercased with the Latin accents that occur in language names folded away, so a
