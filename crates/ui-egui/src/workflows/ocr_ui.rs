@@ -1267,6 +1267,7 @@ mod tests {
             up: [0.0, 12.0],
             confidence,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes }
     }

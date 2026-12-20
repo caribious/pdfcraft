@@ -999,7 +999,9 @@ impl OcrShot {
                 let ink = self.image.as_ref().and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect));
                 let Some(ink) = ink else { return PlacedWord::place(w, to_user) };
                 let tight = pdfcraft_ocr::Word { rect: ink.rect, ..w.clone() };
-                PlacedWord { bold: pdfcraft_ocr::ink::is_bold(&w.text, &ink), ..PlacedWord::place(&tight, to_user) }
+                let bold = pdfcraft_ocr::ink::is_bold(&w.text, &ink);
+                let look = self.image.as_ref().map_or_else(Default::default, |image| pdfcraft_ocr::ink::look(image, &w.text, &ink, bold));
+                PlacedWord { bold, look, ..PlacedWord::place(&tight, to_user) }
             })
             .collect::<Vec<_>>();
         let mut notes = outcome.notes;
@@ -1631,6 +1633,7 @@ mod tests {
             up: [0.0, 1.0],
             confidence: c,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let page = OcrPage {
             already_on_page: 0,
@@ -2042,6 +2045,7 @@ mod tests {
             up: [0.0, 1.0],
             confidence: Some(c),
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let page = |n: usize, confs: &[f32], skipped: Option<&str>| OcrPage {
             already_on_page: 0,
@@ -2084,6 +2088,7 @@ mod tests {
             up: [0.0, 12.0],
             confidence: Some(88.0),
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let found = vec![
             OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() },
@@ -2126,6 +2131,7 @@ mod tests {
             up: [f64::from(tl[0] - o[0]), f64::from(tl[1] - o[1])],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new();
@@ -2151,6 +2157,7 @@ mod tests {
             up: [0.0, 10.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         s.apply(id, Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
         let text = crate::tests::page_texts(&s, id)[0].clone();
@@ -2179,6 +2186,7 @@ mod tests {
                 up: [0.0, 5.0],
                 confidence: None,
                 source: "test".into(),
+                look: Default::default(),
             })
             .collect();
         s.apply(id, Edit::AddOcrText { page: 0, words: words.clone() }).unwrap();
@@ -2211,6 +2219,7 @@ mod tests {
             up: [0.0, 5.0],
             confidence: None,
             source: "test".into(),
+            look: Default::default(),
         };
         let before = crate::tests::page_texts(&s, id);
         let mut non_finite = word.clone();
@@ -2239,6 +2248,7 @@ mod tests {
             up: [0.0, 5.0],
             confidence: None,
             source: "test".into(),
+            look: Default::default(),
         };
         let page = |page, words| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() };
         let mut invalid = word.clone();
@@ -2269,6 +2279,7 @@ mod tests {
             up: [0.0, 10.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new();
@@ -2301,6 +2312,7 @@ mod tests {
             up: [0.0, 10.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let words = vec![word("Привет", 250.0, 80.0), word("Hello", 100.0, 50.0)];
         let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() }]).unwrap();
@@ -2352,6 +2364,7 @@ mod tests {
             up: [0.0, 10.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         // Different scripts, so each page's words live in different planned fonts (and page 2
         // would inherit page 1's codes under page-local indexing into the shared plan).
@@ -2382,6 +2395,7 @@ mod tests {
             up: [0.0, 10.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         s.apply(id, Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
         assert!(crate::tests::page_texts(&s, id)[0].contains("日本語"));

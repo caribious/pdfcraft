@@ -12,6 +12,7 @@ mod insert_attachments;
 mod marked_content_isolation;
 mod ocr_edit;
 mod ocr_scan_edit;
+mod ocr_scan_font;
 mod office_export_images;
 mod page_templates;
 mod private_image_resize;

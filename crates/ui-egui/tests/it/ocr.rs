@@ -183,6 +183,7 @@ fn an_ocr_word_opens_for_editing_and_stays_open() {
                 up: [0.0, 14.0],
                 confidence: None,
                 source: "ocrs".into(),
+                look: Default::default(),
             }];
             app.session.apply(id, Edit::AddOcrText { page: 0, words }).unwrap();
             app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
@@ -394,6 +395,7 @@ fn placed(text: &str, confidence: f32) -> PlacedWord {
         up: [0.0, 12.0],
         confidence: Some(confidence),
         source: "ocrs".into(),
+        look: Default::default(),
     }
 }
 
@@ -518,6 +520,7 @@ fn an_ocr_word_still_moves_after_another_was_edited() {
                 up: [0.0, 14.0],
                 confidence: None,
                 source: "ocrs".into(),
+                look: Default::default(),
             };
             app.session.apply(id, Edit::AddOcrText { page: 0, words: vec![word("Holder", 72.0, 60.0, false), word("NORTHWIND", 250.0, 110.0, true), word("TRADING", 370.0, 90.0, true)] }).unwrap();
             app.set_option(&egui::Context::default(), "zoom", "30").unwrap();

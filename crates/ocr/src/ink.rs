@@ -9,6 +9,11 @@
 //! The strokes' thickness, against that size, tells bold from regular type: on the same scan,
 //! regular words measured 0.07–0.13 em and bold ones 0.135–0.17 em. A bold word goes into the text
 //! layer in Helvetica-Bold, so an edit redraws it bold.
+//!
+//! The ends of the strokes tell serif type from sans ([`is_serif`]), and the word's width against
+//! its letters' own the spacing between them ([`spacing`]): a name painted on a hull in spaced
+//! serif capitals goes into the layer in Times with that spacing, so an edit of it keeps its look
+//! rather than coming back as Helvetica stretched to the old width.
 
 use crate::OcrImage;
 
@@ -139,6 +144,96 @@ pub fn is_bold(text: &str, ink: &Ink) -> bool {
     stroke_em(text, ink) >= BOLD_STROKE
 }
 
+/// Below this share of feet among the stroke ends [`is_serif`] finds, a word is sans serif.
+const SERIF_SHARE: f64 = 0.5;
+/// A stroke's foot is at least this much wider than the stroke above it.
+const FOOT: f64 = 1.8;
+/// A stroke end no wider than this times the stroke above it is a plain (sans) end.
+const PLAIN_END: f64 = 1.35;
+/// Spacing below this (em) is noise in the measurement, not spaced type: such a word is set as it
+/// was before, fitted to its width.
+pub const MIN_SPACING: f64 = 0.06;
+/// Spacing above this (em) is no word spaced out but a box the reader drew too wide.
+const MAX_SPACING: f64 = 1.0;
+
+/// The runs of ink off the rules in row `y`, `(first, last)` columns inclusive.
+fn runs(g: &Grid<'_>, y: i64, x0: i64, x1: i64) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for x in x0..=x1 {
+        let on = x < x1 && g.ink(x, y) && !g.on_rule(x, y);
+        match (on, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                out.push((s, x - 1));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether the word whose ink is `ink` is set in a serif face: most of the strokes that end at
+/// the bottom (a stem standing on the baseline, a leg) widen there into a foot, centred under the
+/// stroke. A sans stem ends as wide as it runs. Ends with no single stroke above them (the bottom
+/// of an O or a U, a bar like an E's or an L's whose stem stands at one end) tell nothing and are
+/// left out. Too few ends to tell is sans, the layer's face until now.
+pub fn is_serif(image: &OcrImage, ink: &Ink) -> bool {
+    let Some(g) = Grid::of(image, ink.rect) else { return false };
+    let stroke = f64::from(ink.stroke.max(1.0));
+    // How far above an end the stroke is measured: past a foot and the curve that joins it.
+    let up = (stroke * 2.5).round().max(2.0) as i64;
+    let (mut feet, mut plain) = (0usize, 0usize);
+    for y in g.y0..g.y1 {
+        for (a, b) in runs(&g, y, g.x0, g.x1) {
+            // An end: nothing under it in the row below.
+            if y + 1 < g.y1 && (a - 1..=b + 1).any(|x| g.ink(x, y + 1) && !g.on_rule(x, y + 1)) {
+                continue;
+            }
+            // The end's width: the widest of its last rows (the very last is thinned by the blur).
+            let width = (0..3)
+                .filter_map(|d| runs(&g, y - d, a - 2, b + 3).into_iter().filter(|&(s, e)| e >= a && s <= b).map(|(s, e)| e - s + 1).max())
+                .max()
+                .unwrap_or(b - a + 1) as f64;
+            let above: Vec<(i64, i64)> = runs(&g, y - up, a, b + 1).into_iter().filter(|&(s, e)| e >= a && s <= b).collect();
+            let [(s, e)] = above[..] else { continue };
+            let (stem, mid) = ((e - s + 1) as f64, (s + e) as f64 / 2.0);
+            let (left, right) = (a as f64, b as f64);
+            let centred = mid > left + (right - left) * 0.2 && mid < right - (right - left) * 0.2;
+            if width >= stem * FOOT && centred {
+                feet += 1;
+            } else if width <= stem * PLAIN_END {
+                plain += 1;
+            }
+        }
+    }
+    feet >= 2 && feet as f64 >= (feet + plain) as f64 * SERIF_SHARE
+}
+
+/// The space (em) set between `text`'s letters for its ink to be as wide as `ink` when it is set
+/// in `face` at the size its height gives ([`crate::ink_extent_in`]): 0 when the letters stand as
+/// close as the face sets them, or when it is too little to tell from the scan ([`MIN_SPACING`]).
+pub fn spacing(text: &str, ink: &Ink, face: pdfcraft_fonts::Std14, serif: bool) -> f64 {
+    let gaps = text.chars().count().saturating_sub(1);
+    let (top, bottom) = crate::ink_extent_in(text, serif);
+    let height = f64::from(ink.rect[3] - ink.rect[1]);
+    if gaps == 0 || height <= 0.0 || top <= bottom {
+        return 0.0;
+    }
+    let size = height / (top - bottom);
+    let natural = face.text_width(text, size);
+    let extra = (f64::from(ink.rect[2] - ink.rect[0]) - natural) / gaps as f64 / size;
+    if (MIN_SPACING..=MAX_SPACING).contains(&extra) { extra } else { 0.0 }
+}
+
+/// The face and spacing of the word `text` whose ink is `ink` ([`is_serif`], [`spacing`]).
+pub fn look(image: &OcrImage, text: &str, ink: &Ink, bold: bool) -> crate::Look {
+    let serif = is_serif(image, ink);
+    let (_, face) = crate::face_of(bold, serif);
+    crate::Look { serif, spacing: spacing(text, ink, face, serif) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +273,35 @@ mod tests {
         let bold = measure(&image(100, 80, &stems(6)), [5.0, 5.0, 95.0, 65.0]).unwrap();
         assert!(!is_bold("HIH", &regular), "{}", stroke_em("HIH", &regular));
         assert!(is_bold("HIH", &bold), "{}", stroke_em("HIH", &bold));
+    }
+
+    /// Stems standing on feet three times their width are serif type; plain stems, or a bowl's
+    /// bottom with two strokes above it, are not.
+    #[test]
+    fn stems_on_feet_are_serif() {
+        let with_feet: Vec<[u32; 4]> = [20u32, 40, 60].iter().flat_map(|&x| [[x, 20, x + 4, 50], [x - 4, 47, x + 8, 50]]).collect();
+        let ink = measure(&image(100, 80, &with_feet), [5.0, 5.0, 95.0, 65.0]).unwrap();
+        assert!(is_serif(&image(100, 80, &with_feet), &ink));
+        let plain = image(100, 80, &stems(4));
+        assert!(!is_serif(&plain, &measure(&plain, [5.0, 5.0, 95.0, 65.0]).unwrap()));
+        // A U: two stems joined by a bar at the bottom.
+        let bowl = image(100, 80, &[[20, 20, 24, 50], [40, 20, 44, 50], [20, 46, 44, 50]]);
+        assert!(!is_serif(&bowl, &measure(&bowl, [5.0, 5.0, 95.0, 65.0]).unwrap()));
+    }
+
+    /// A word wider than its letters set close is spaced by the difference per gap; one as wide
+    /// as they are, or one letter, is not spaced.
+    #[test]
+    fn spacing_is_the_width_beyond_the_letters_per_gap() {
+        let face = pdfcraft_fonts::Std14::Helvetica;
+        let size = 30.0 / crate::ink_extent_in("HIH", false).0;
+        let natural = face.text_width("HIH", size) as f32;
+        let ink = |width: f32| Ink { rect: [0.0, 0.0, width, 30.0], stroke: 4.0 };
+        let spaced = spacing("HIH", &ink(natural + 0.3 * size as f32 * 2.0), face, false);
+        assert!((spaced - 0.3).abs() < 1e-3, "{spaced}");
+        assert_eq!(spacing("HIH", &ink(natural), face, false), 0.0);
+        assert_eq!(spacing("HIH", &ink(natural + 0.02 * size as f32 * 2.0), face, false), 0.0, "too little to tell");
+        assert_eq!(spacing("H", &ink(natural * 3.0), face, false), 0.0);
     }
 
     /// A stem as tall as the box (a B, an N) is a letter, not a rule: the box is cut to the

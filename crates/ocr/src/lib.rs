@@ -237,6 +237,20 @@ pub struct PlacedWord {
     /// Whether the scan prints the word in bold type ([`ink::is_bold`]): the text layer sets it in
     /// Helvetica-Bold, so an edit of the word redraws it bold.
     pub bold: bool,
+    /// The face and spacing of the word's letters on the scan, beyond bold ([`Look`]).
+    pub look: Look,
+}
+
+/// How a word's letters look on the scan, beyond bold: a text layer sets the word so, and an edit
+/// of the word keeps it. The default is the layer's plain Helvetica, fitted to the word's width.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Serif type ([`ink::is_serif`]): set in Times rather than Helvetica.
+    pub serif: bool,
+    /// Space (em) after each letter beyond what the face sets ([`ink::spacing`]), as on a name
+    /// painted with its capitals spaced out: set as character spacing rather than by stretching
+    /// the letters to the word's width.
+    pub spacing: f64,
 }
 
 impl PlacedWord {
@@ -255,6 +269,7 @@ impl PlacedWord {
             confidence: word.confidence,
             source: word.source.clone(),
             bold: false,
+            look: Look::default(),
         }
     }
 }
@@ -265,11 +280,19 @@ const DESCENT: f64 = 0.21;
 /// Helvetica's cap height and x-height (em fractions).
 const CAP_HEIGHT: f64 = 0.718;
 const X_HEIGHT: f64 = 0.523;
+/// Times's cap height and x-height (em fractions; its descender is close to Helvetica's).
+const TIMES_CAP_HEIGHT: f64 = 0.662;
+const TIMES_X_HEIGHT: f64 = 0.45;
 
 /// How far `text`'s ink reaches above and below the baseline, in em fractions: a word box is
 /// tight around the ink, so "DT" spans the cap height only, "sun" the x-height, and "gap" reaches
 /// down to the descender. Text without letters or digits keeps the full ascender-descender span.
 fn ink_extent(text: &str) -> (f64, f64) {
+    ink_extent_in(text, false)
+}
+
+/// [`ink_extent`] for a word set in Times when `serif`, whose capitals and lower case are shorter.
+pub(crate) fn ink_extent_in(text: &str, serif: bool) -> (f64, f64) {
     if !text.chars().any(char::is_alphanumeric) {
         return (BOX_EM - DESCENT, -DESCENT);
     }
@@ -277,12 +300,23 @@ fn ink_extent(text: &str) -> (f64, f64) {
         .chars()
         .any(|c| c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii()));
     let low = text.chars().any(|c| "gjpqy()[]{}|_".contains(c));
-    (if tall { CAP_HEIGHT } else { X_HEIGHT }, if low { -DESCENT } else { 0.0 })
+    let (cap, x) = if serif { (TIMES_CAP_HEIGHT, TIMES_X_HEIGHT) } else { (CAP_HEIGHT, X_HEIGHT) };
+    (if tall { cap } else { x }, if low { -DESCENT } else { 0.0 })
 }
 
 /// The standard font a WinAnsi word is set in: its resource name and its metrics.
 fn face(word: &PlacedWord) -> (&'static str, pdfcraft_fonts::Std14) {
-    if word.bold { ("PCHelvB", pdfcraft_fonts::Std14::HelveticaBold) } else { ("PCHelv", pdfcraft_fonts::Std14::Helvetica) }
+    face_of(word.bold, word.look.serif)
+}
+
+/// The text layer's font resource and metrics for bold and serif type.
+pub fn face_of(bold: bool, serif: bool) -> (&'static str, pdfcraft_fonts::Std14) {
+    match (serif, bold) {
+        (false, false) => ("PCHelv", pdfcraft_fonts::Std14::Helvetica),
+        (false, true) => ("PCHelvB", pdfcraft_fonts::Std14::HelveticaBold),
+        (true, false) => ("PCTimes", pdfcraft_fonts::Std14::TimesRoman),
+        (true, true) => ("PCTimesB", pdfcraft_fonts::Std14::TimesBold),
+    }
 }
 
 fn num(v: f64) -> String {
@@ -415,7 +449,8 @@ pub fn visible_text_layer_at(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPl
 
 /// Page content that writes `words` as invisible text (rendering mode 3), each word stretched
 /// to its box so selection and search highlight the right place. WinAnsi words are set in
-/// `/PCHelv` (standard Helvetica); words with characters beyond WinAnsi are set in the plan's
+/// `/PCHelv` (standard Helvetica), or in Helvetica-Bold, Times or Times-Bold as the scan prints
+/// them, with the scan's letter spacing as `Tc` ([`Look`]); words with characters beyond WinAnsi are set in the plan's
 /// Type3 fonts, one run per font, with the same exact box fit. Marked content `/OCR` so it can
 /// be told apart from the page's own text.
 pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<u8> {
@@ -424,10 +459,16 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
     // header or footer) drew invisibly (#3029).
     let mut out = b"/OCR BMC\nq\nBT\n3 Tr\n/PCHelv 1 Tf\n".to_vec();
     let mut current: Option<(String, f64)> = Some(("PCHelv".to_string(), 1.0));
+    // The character spacing the text state is set to (graphics state, like the font).
+    let mut spaced = 0.0;
     for (i, w) in words.iter().enumerate() {
         let runs = planned_runs(plan, i);
         let (font, metrics) = face(w);
-        let width = runs.as_ref().map_or_else(|| metrics.text_width(&w.text, 1.0), |(_, total)| *total);
+        // A spaced word takes its spacing after each letter (as `Tc` adds it), which the fit to
+        // the box counts in.
+        let spacing = if runs.is_none() && w.look.spacing.is_finite() && w.look.spacing > 0.0 { w.look.spacing } else { 0.0 };
+        let letters = w.text.chars().count() as f64;
+        let width = runs.as_ref().map_or_else(|| metrics.text_width(&w.text, 1.0) + spacing * letters, |(_, total)| *total);
         let height = w.up[0].hypot(w.up[1]);
         let across = w.across[0].hypot(w.across[1]);
         // Only positive, finite geometry reaches the content stream: a zero-sized box cannot
@@ -441,9 +482,13 @@ pub fn text_layer(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPlan) -> Vec<
         // descenders or not) spans the box, so the text is as tall as the scanned word. Planned
         // (Type3) words: those Helvetica letter heights do not describe the face, so the box spans
         // the ascender-descender height. Either way the width is stretched to fit the word.
-        let (top, bottom) = if runs.is_some() { (BOX_EM - DESCENT, -DESCENT) } else { ink_extent(&w.text) };
+        let (top, bottom) = if runs.is_some() { (BOX_EM - DESCENT, -DESCENT) } else { ink_extent_in(&w.text, w.look.serif) };
         let em = [w.up[0] / (top - bottom), w.up[1] / (top - bottom)];
         let o = [w.origin[0] - em[0] * bottom, w.origin[1] - em[1] * bottom];
+        if spacing != spaced {
+            out.extend_from_slice(format!("{} Tc ", num(spacing)).as_bytes());
+            spaced = spacing;
+        }
         match &runs {
             None => {
                 let ax = [w.across[0] / width, w.across[1] / width];
@@ -598,6 +643,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("3 Tr") && s.contains("/PCHelv 1 Tf"), "{s}");
@@ -620,6 +666,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         let mut depth = 0_i32;
@@ -654,6 +701,7 @@ mod tests {
             up: [0.0, 7.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         let em = 7.3 / (X_HEIGHT + DESCENT);
@@ -673,6 +721,7 @@ mod tests {
             up,
             confidence: Some(90.0),
             source: "tesseract".into(),
+            look: Default::default(),
         };
         for (why, w) in [
             ("NaN across", word([f64::NAN, 0.0], [0.0, 9.3], [0.0; 2])),
@@ -700,6 +749,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let s = String::from_utf8(visible_text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("0 Tr"), "visible, not invisible: {s}");
@@ -722,6 +772,7 @@ mod tests {
             up,
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let words = vec![
             word([0.0, 0.0], [0.0, 9.0], "flat"),
@@ -746,6 +797,7 @@ mod tests {
             up: [0.0, 9.0],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         for (why, origin) in [("NaN x", [f64::NAN, 100.0]), ("inf y", [10.0, f64::INFINITY]), ("NaN both", [f64::NAN; 2])] {
             let s = String::from_utf8(visible_text_layer(&[word(origin)], &TextPlan::default())).unwrap();
@@ -767,6 +819,7 @@ mod tests {
             confidence: None,
             source: "test".into(),
             bold,
+            look: Default::default(),
         };
         let s = String::from_utf8(text_layer(&[word("BOLD", 10.0, true), word("Thin", 60.0, false)], &pdfcraft_fonts::TextPlan::default())).unwrap();
         let (b, r) = (s.find("/PCHelvB 1 Tf").unwrap(), s.rfind("/PCHelv 1 Tf ").unwrap());
@@ -790,6 +843,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let words = [word("Hi"), word("日本"), word("Ho")];
         let mut plan = TextPlan::for_words(["Hi", "日本", "Ho"]);
@@ -825,6 +879,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let mut plan = TextPlan::for_words(["日本"]);
         // The names the registrar (pdfcraft_edit::add_type3_fonts) fills in — this crate
@@ -858,6 +913,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let s = String::from_utf8(text_layer(&[w], &TextPlan::default())).unwrap();
         assert!(s.contains("(??) Tj"), "{s}");
@@ -880,6 +936,7 @@ mod tests {
             up: [0.0, 9.3],
             confidence: None,
             source: "ocrs".into(),
+            look: Default::default(),
         };
         let mut plan = TextPlan::for_words(["日\u{1f4a9}語"]);
         for (i, font) in plan.fonts.iter_mut().enumerate() {

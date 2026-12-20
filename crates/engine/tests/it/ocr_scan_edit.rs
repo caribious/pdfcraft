@@ -78,7 +78,7 @@ fn form_pdf() -> Vec<u8> {
 
 /// `rgba` as a scanner gives it back: a little soft (a 3 × 3 blur) and speckled (a fixed noise, so
 /// every run reads the same scan), as the letters' edges are on a real scan.
-fn scanned_look(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+pub(crate) fn scanned_look(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
     let (w, h) = (w as usize, h as usize);
     let grey: Vec<f32> = rgba.chunks(4).map(|p| (f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])) / 3.0).collect();
     let mut seed = 0x2545_f491_4f6c_dd1du64;

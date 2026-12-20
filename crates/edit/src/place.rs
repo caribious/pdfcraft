@@ -30,8 +30,14 @@ pub(crate) fn contents(doc: &mut Document, page: &pdfcraft_model::Page) -> Resul
 /// Add the font (and an opacity state) to the page's own resources.
 pub(crate) fn add_resources(doc: &mut Document, page: &pdfcraft_model::Page, opacity: Option<f64>, content: Option<&[u8]>) -> Result<(), EditError> {
     let mut faces: Vec<(Vec<u8>, &str)> = Vec::new();
-    // `PCHelvB`: an OCR layer's bold words (see `pdfcraft_ocr::ink`).
-    for (name, base) in [(&b"PCHelv"[..], "Helvetica"), (b"PCHelvB", "Helvetica-Bold"), (b"PCTimes", "Times-Roman"), (b"PCCour", "Courier")] {
+    // `PCHelvB`, `PCTimes`, `PCTimesB`: an OCR layer's bold and serif words (see `pdfcraft_ocr::ink`).
+    for (name, base) in [
+        (&b"PCHelv"[..], "Helvetica"),
+        (b"PCHelvB", "Helvetica-Bold"),
+        (b"PCTimes", "Times-Roman"),
+        (b"PCTimesB", "Times-Bold"),
+        (b"PCCour", "Courier"),
+    ] {
         // Helvetica always (marks use it); the others only when the content names them.
         if name != b"PCHelv" && !content.is_some_and(|c| c.windows(name.len() + 1).any(|w| w[0] == b'/' && &w[1..] == name)) {
             continue;

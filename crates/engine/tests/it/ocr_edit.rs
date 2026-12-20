@@ -20,6 +20,7 @@ fn scanned() -> (Session, pdfcraft_engine::DocId) {
         up: [0.0, 20.0],
         confidence: None,
         source: "ocrs".into(),
+        look: Default::default(),
     }])
 }
 
@@ -102,6 +103,7 @@ fn scanned_word(text: &str, x0: f64, x1: f64, baseline: f64, size: f64) -> Place
         up: [0.0, 0.718 * size + low],
         confidence: None,
         source: "ocrs".into(),
+        look: Default::default(),
     }
 }
 
@@ -114,6 +116,7 @@ fn word(text: &str, x0: f64, x1: f64, baseline: f64) -> PlacedWord {
         up: [0.0, 10.0],
         confidence: None,
         source: "ocrs".into(),
+        look: Default::default(),
     }
 }
 

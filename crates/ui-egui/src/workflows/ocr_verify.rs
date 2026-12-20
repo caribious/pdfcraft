@@ -1518,6 +1518,7 @@ mod tests {
             up: [0.0, 12.0],
             confidence: conf,
             source: "ocrs".into(),
+            look: Default::default(),
         }
     }
 
@@ -1763,6 +1764,7 @@ mod tests {
             up: [0.0, 12.0],
             confidence: Some(40.0),
             source: "ocrs".into(),
+            look: Default::default(),
         }
     }
 
@@ -1970,6 +1972,7 @@ mod tests {
             up: [0.0, 12.0],
             confidence: Some(95.0),
             source: "ocrs".into(),
+            look: Default::default(),
         };
         {
             let v = &mut app.ocr_verify;

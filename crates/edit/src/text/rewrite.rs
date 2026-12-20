@@ -1362,6 +1362,12 @@ pub(crate) fn rewrite_block_from(
 /// baseline. Keep in step with `ink_extent` in the OCR crate, which sets an OCR layer's words
 /// from the same split.
 pub(crate) fn letter_reach(text: &str) -> Option<(f64, f64)> {
+    letter_reach_in(text, false)
+}
+
+/// [`letter_reach`] for a word in Times when `serif`: shorter capitals and lower case (the OCR
+/// layer's serif words, `ink_extent_in` in the OCR crate).
+pub(crate) fn letter_reach_in(text: &str, serif: bool) -> Option<(f64, f64)> {
     if !text.chars().any(char::is_alphanumeric) {
         return None;
     }
@@ -1369,18 +1375,21 @@ pub(crate) fn letter_reach(text: &str) -> Option<(f64, f64)> {
         .chars()
         .any(|c| c.is_uppercase() || c.is_ascii_digit() || "bdfhijklt!?/\\()[]{}|'\"#$%&@".contains(c) || (c.is_alphabetic() && !c.is_ascii()));
     let low = text.chars().any(|c| "gjpqy()[]{}|_,;".contains(c));
-    Some((if tall { 0.718 } else { 0.523 }, if low { -0.21 } else { 0.0 }))
+    let (cap, x) = if serif { (0.662, 0.45) } else { (0.718, 0.523) };
+    Some((if tall { cap } else { x }, if low { -0.21 } else { 0.0 }))
 }
 
 /// The part of an OCR line's box its letters fill. The box of a standard font with no descriptor
 /// (an OCR layer's Helvetica) runs from 0.25 em below the baseline to 0.9 em above it
-/// (`pdfcraft_fonts::pdf` defaults), well past capitals with no descenders: covering all of it
+/// (`pdfcraft_fonts::pdf` defaults; Times as well), well past capitals with no descenders: covering all of it
 /// painted over a table rule a few points under a scanned word. Other text keeps its box.
 pub(crate) fn glyph_rect(line: &TextLine) -> [f64; 4] {
     const LETTER_MARGIN: f64 = 0.08;
     let [x0, y0, x1, y1] = line.rect;
-    let helvetica = matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold");
-    let Some((top, bottom)) = letter_reach(&line.text).filter(|_| helvetica && line.upright()) else { return line.rect };
+    // The layer's faces: Helvetica, and Times for serif words.
+    let serif = matches!(line.base_font.as_str(), "Times-Roman" | "Times-Bold");
+    let standard = serif || matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold");
+    let Some((top, bottom)) = letter_reach_in(&line.text, serif).filter(|_| standard && line.upright()) else { return line.rect };
     let em = (y1 - y0) / (0.9 + 0.25);
     let base = line.origin.baseline;
     // A scan's letters reach a little past the font's, and their edges blur.
