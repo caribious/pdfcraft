@@ -12,6 +12,8 @@ use pdfcraft_render::{PageRenderer, RenderRequest};
 const W: f64 = 420.0;
 const H: f64 = 120.0;
 const SCALE: f64 = 300.0 / 72.0;
+/// The name's paint: a dark teal, as on the hull.
+const NAME_INK: [f64; 3] = [0.03, 0.18, 0.19];
 /// The name: Times-Roman, letter-spaced (Tc) as on a boat's hull.
 const NAME: &str = "TOUCAN";
 const NAME_SIZE: f64 = 20.0;
@@ -21,8 +23,11 @@ const WORD: &str = "HOLDER";
 
 fn sign_pdf() -> Vec<u8> {
     let content = format!(
-        "BT /T {NAME_SIZE} Tf {NAME_SPACING} Tc 40 70 Td ({NAME}) Tj ET\n\
-         BT /H 20 Tf 0 Tc 40 25 Td ({WORD}) Tj ET\n"
+        "BT {r} {g} {b} rg /T {NAME_SIZE} Tf {NAME_SPACING} Tc 40 70 Td ({NAME}) Tj ET\n0 g\n\
+         BT /H 20 Tf 0 Tc 40 25 Td ({WORD}) Tj ET\n",
+        r = NAME_INK[0],
+        g = NAME_INK[1],
+        b = NAME_INK[2],
     );
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -100,6 +105,22 @@ fn a_serif_name_is_replaced_in_a_serif_face_with_its_letter_spacing() {
     let (w_old, w_new) = (old[2] - old[0], rect[2] - rect[0]);
     assert!((w_new - w_old).abs() < w_old * 0.12, "as wide as the name it replaces: {w_new} vs {w_old}");
     assert!(w_new > plain * 1.2, "with the scan's spacing: {w_new} vs {plain} set close");
+}
+
+/// The replacement takes the colour of the letters' strokes, not of their soft edges: thin,
+/// spaced letters fill little of their box, and an average over its darkest eighth took in the
+/// blur around them, so the new word came out lighter than the name (a boat's dark teal as grey).
+#[test]
+fn a_thin_spaced_name_keeps_its_ink_colour() {
+    let Some((mut s, id)) = scanned_sign() else { return };
+    let b = block(&s, id, NAME);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: b, text: "TOUSAN".into(), style: Default::default() }).unwrap();
+    let line = s.get(id).unwrap().text_lines(0).into_iter().find(|l| l.text.contains("TOUSAN")).unwrap();
+    // The scan is grey (`scanned_look` averages the channels and dims by 0.98) and blurred: the
+    // strokes' core keeps the paint's grey.
+    let grey = NAME_INK.iter().sum::<f64>() / 3.0 * 0.98;
+    let off = line.color.iter().map(|c| (c - grey).abs()).fold(0.0, f64::max);
+    assert!(off < 0.08, "the name's ink is grey {grey:.3}, drawn in {:?}", line.color);
 }
 
 #[test]

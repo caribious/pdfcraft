@@ -13,6 +13,8 @@ const SCALE: f32 = 3.0;
 const MAX_PIXELS: f32 = 4_000_000.0;
 /// How far around the word (points) the paper is read.
 const RING: f32 = 4.0;
+/// How far from the darkest pixel towards the paper (a share of the way) a stroke's core reaches.
+const CORE: f64 = 0.25;
 
 /// The paper and ink colours (RGB 0–1) of invisible paragraph `b` on `page`, or `None` when the
 /// paragraph is visible text or the page can't be read.
@@ -71,13 +73,18 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     ink.sort_by(by_luma);
     // The paper is the ring's median, so a table rule or a neighbouring letter in it doesn't count.
     let paper = paper.get(paper.len() / 2).copied().unwrap_or([1.0; 3]);
-    // The ink is the average of the word's darkest pixels; a box without any is printed in black.
-    let darkest = ink.get(..ink.len().div_ceil(8)).unwrap_or_default();
-    let ink = if darkest.is_empty() {
+    // The ink is the colour of the strokes' core: the pixels within a quarter of the way from the
+    // darkest (all but a speck's worth) to the paper. A fixed share of the box's darkest pixels
+    // took in the letters' soft edges wherever they fill little of it (thin, spaced capitals),
+    // and the new word came out lighter than the old. A box without any is printed in black.
+    let darkest = ink.get(ink.len() / 200).map_or(0.0, luma);
+    let core_to = darkest + (luma(&paper) - darkest) * CORE;
+    let core: Vec<&[f64; 3]> = ink.iter().take_while(|c| luma(c) <= core_to).collect();
+    let ink = if core.is_empty() {
         [0.0; 3]
     } else {
-        let sum = darkest.iter().fold([0.0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
-        sum.map(|v| v / darkest.len() as f64)
+        let sum = core.iter().fold([0.0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
+        sum.map(|v| v / core.len() as f64)
     };
     let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
     Some((paper, ink))
