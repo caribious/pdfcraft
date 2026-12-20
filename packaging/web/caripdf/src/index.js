@@ -41,7 +41,14 @@ export default {
     } catch {
       return new Response("Bad request", { status: 400 });
     }
-    if (key === "" || key.endsWith("/")) key += "index.html";
+    // "/" is the portal (sign in, My files); the editor itself is "/app", which the portal hosts
+    // in a frame. Its assets are relative ("./x.js"), so "/app" must stay without a slash; a link to
+    // the old address with a query (?file=, ?control) goes to the editor as before.
+    if (key === "app/") return Response.redirect(new URL("/app" + url.search, url).toString(), 301);
+    if (key === "" && url.search) return Response.redirect(new URL("/app" + url.search, url).toString(), 302);
+    if (key === "") key = "portal/index.html";
+    else if (key === "app") key = "index.html";
+    else if (key.endsWith("/")) key += "index.html";
     if (key.split("/").some((p) => p === ".." || p.startsWith("."))) {
       return new Response("Not found", { status: 404 });
     }

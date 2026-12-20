@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>CariPDF</title>
+    <!-- CariPDF on pdf.caribious.com: sign in with your Caribious account (with 2FA), keep your own PDFs,
+         and edit them in the PdfCraft editor (/app), which this page hosts through its postMessage bridge. -->
+    <link rel="stylesheet" href="/portal/portal.css" />
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
+    <script src="/portal/portal.js" defer></script>
+  </head>
+  <body>
+    <header class="bar">
+      <span class="brand">CariPDF</span>
+      <span class="who" id="who" hidden></span>
+      <button class="link" id="signout" hidden>Sign out</button>
+    </header>
+
+    <main id="signin" class="card" hidden>
+      <h1>Sign in</h1>
+      <p class="muted">Use your Caribious account.</p>
+      <form id="signin-form" autocomplete="on">
+        <label>Email <input id="email" type="email" autocomplete="username" required /></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" required /></label>
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+      <p class="error" id="signin-error" hidden></p>
+    </main>
+
+    <main id="mfa" class="card" hidden>
+      <h1>Two-step verification</h1>
+      <p class="muted" id="mfa-hint">Enter the 6-digit code from your authenticator app.</p>
+      <form id="mfa-form">
+        <label>Code <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required /></label>
+        <button type="submit" class="primary">Verify</button>
+      </form>
+      <p class="error" id="mfa-error" hidden></p>
+    </main>
+
+    <main id="files" class="wide" hidden>
+      <div class="row">
+        <h1>My files</h1>
+        <span class="grow"></span>
+        <label class="button">Upload PDF<input id="upload" type="file" accept="application/pdf,.pdf" multiple hidden /></label>
+        <button id="new">Open the editor</button>
+      </div>
+      <p class="muted">Only you can see these files. PDFs up to 50 MB.</p>
+      <p class="error" id="files-error" hidden></p>
+      <table id="list">
+        <thead><tr><th>Name</th><th>Changed</th><th class="num">Size</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="muted" id="empty" hidden>No files yet. Upload a PDF, or open the editor and save into your files.</p>
+    </main>
+
+    <section id="editor" hidden>
+      <div class="editbar">
+        <button class="link" id="back">← My files</button>
+        <span class="name" id="doc-name"></span>
+        <span class="status" id="save-status"></span>
+      </div>
+      <iframe id="app" title="CariPDF editor"></iframe>
+    </section>
+
+    <div id="toast" class="toast" hidden></div>
+  </body>
+</html>

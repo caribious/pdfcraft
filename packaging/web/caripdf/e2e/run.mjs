@@ -34,6 +34,10 @@ const NAME_AT = [180, 116]; // inside "NORTHWIND TRADING COMPANY B.V."
 const HOLDER = [20.9, 110.5, 52.1, 122]; // the word "Holder" (above the rule at 108.5)
 const MOVE_DOWN = 50; // points
 
+// The editor's address: pdf.caribious.com serves it at /app (its / is the sign-in portal); the local
+// build in dist/web has it at /.
+const APP = process.env.E2E_APP ?? (process.argv[2] ? "/app" : "/");
+
 let failed = 0;
 const results = [];
 function check(name, ok, detail = "") {
@@ -145,7 +149,7 @@ async function main() {
 
   // 1. Home screen
   await step("home screen", async () => {
-    await s("Page.navigate", { url: `${base}/?control` });
+    await s("Page.navigate", { url: `${base}${APP}?control` });
     await ready();
     const title = await js("return document.title;");
     check("title is CariPDF", title === "CariPDF", title);
@@ -158,7 +162,7 @@ async function main() {
   //    the file picker: browsers want a real click for that).
   await step("open the scan", async () => {
     if (process.env.E2E_OPEN === "url") {
-      await s("Page.navigate", { url: `${base}/?control&file=/__e2e/proefscan.pdf` });
+      await s("Page.navigate", { url: `${base}${APP}?control&file=/__e2e/proefscan.pdf` });
       await ready();
     } else {
     const data = { items: [], files: [FIXTURE], dragOperationsMask: 1 };

@@ -2,7 +2,7 @@
 # Zet de webbuild uit het release-zip in de R2-bucket caripdf-web (via wrangler, ingelogd account).
 # Alleen wat verandert gaat erheen: per bestand vergelijkt het de MD5 met de ETag die de live site
 # geeft (de Worker geeft R2's ETag door). Gelijk → overslaan. Uploads lopen met 4 tegelijk.
-# index.html (1,6 KB) gaat altijd mee: Cloudflare haalt bij HTML de ETag weg.
+# index.html (1,6 KB) gaat altijd mee: Cloudflare haalt bij HTML de ETag weg. Ook portal/ (de inlogpagina op /) gaat mee.
 # De .wasm-bestanden gaan vooraf met brotli (stand 9) gecomprimeerd erheen: 114 MB wordt ±29 MB,
 # sneller te uploaden en zo ook bij de bezoeker. De Worker geeft ze door met Content-Encoding: br.
 #   bash upload.sh [zip]           uploaden
@@ -10,12 +10,15 @@
 #   ALLES=1 bash upload.sh [zip]   alles opnieuw, zonder vergelijken
 set -euo pipefail
 cd "$(dirname "$0")"
+HERE="$(pwd)"
 SITE="${SITE:-https://pdf.caribious.com}"
 BUCKET="${BUCKET:-caripdf-web}"
 ZIP="${1:-$(ls -t ../../../dist/release/pdfcraft-web-*.zip | head -1)}"
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 unzip -q "$ZIP" -d "$WORK/zip"
 ROOT="$(find "$WORK/zip" -mindepth 1 -maxdepth 1 -type d | head -1)"
+# De inlogpagina (portal/, alleen voor pdf.caribious.com) gaat mee, naast de app uit het zip.
+cp -R "$HERE/portal" "$ROOT/portal"
 cd "$ROOT"
 mkdir -p "$WORK/br"
 # Wat er werkelijk naar R2 gaat: de .wasm gecomprimeerd, de rest zoals hij is.
