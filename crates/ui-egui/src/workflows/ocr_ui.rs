@@ -566,7 +566,8 @@ impl PdfCraftApp {
     /// Images", the page's words are recognized first, so that they open for editing (Edit text &
     /// images groups the recognised words into phrases). Runs once per page, for the page in view
     /// while Edit is on (its tab, or the Edit text & images or Add text tool). The page must be a
-    /// picture (an image covering at least half of it) with no text of its own: comments and text
+    /// picture (an image covering at least half of it) with no text of its own, or whose picture
+    /// holds most of its words (a filled-in form: [`OcrSettings::filled_scans`]): comments and text
     /// boxes over it do not count as text, but real page text does, and such a page (a flyer with a
     /// background picture) is left alone, and is judged again only when the document changes. It
     /// is one undoable step, "Recognize text", and is not run again for that page after Undo.
@@ -580,11 +581,13 @@ impl PdfCraftApp {
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
-        // Only a page with no text of its own is read. Comments and text boxes over the picture do
-        // not count as its text (a scan with a few comments is still a scan, as in Acrobat), but
-        // a page with real text and a background picture is left alone.
+        // Only a page with no text of its own is read, or a filled-in form: a scan with the values
+        // typed over it, whose picture holds most of the page's words. Comments and text boxes
+        // over the picture do not count as its text (a scan with a few comments is still a scan,
+        // as in Acrobat), but a page with real text and a background picture is left alone.
         settings.skip_text_pages = true;
         settings.native_text_only = true;
+        settings.filled_scans = true;
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 

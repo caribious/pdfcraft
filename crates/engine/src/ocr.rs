@@ -123,6 +123,12 @@ pub struct OcrSettings {
     /// that is read, so a scan with a few comments on it is still a scan. `false`: everything
     /// the page shows.
     pub native_text_only: bool,
+    /// With `skip_text_pages`: read a page with text of its own anyway when its picture holds
+    /// most of the page's words, as on a filled-in form (a scan of the printed form with the
+    /// values typed over it). Only the picture's words are added, and only when they are at
+    /// least [`FILLED_SCAN_WORDS`] and outnumber the page's own; otherwise the page is skipped as
+    /// a page with text (a flyer with a background picture), and nothing changes. Edit uses it.
+    pub filled_scans: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
     pub skip_text_files: bool,
@@ -163,6 +169,13 @@ pub struct OcrSettings {
     pub model: Option<String>,
 }
 
+/// The fewest words a picture on a page with text of its own must hold to be read as a filled-in
+/// form ([`OcrSettings::filled_scans`]).
+pub const FILLED_SCAN_WORDS: usize = 8;
+
+/// Why a page with text of its own is not read.
+const HAS_TEXT: &str = "the page already contains text";
+
 /// A recognised word whose box is at least this much covered by the page's own text is that
 /// text read again, not a word in a picture.
 const ALREADY_ON_PAGE: f32 = 0.5;
@@ -180,7 +193,29 @@ pub(crate) fn own_text(r: &mut PageRenderer, page: usize) -> Result<pdfcraft_ren
 /// Whether `page` has text of its own ([`own_text`]). A stamp drawn as outlines on a scan still
 /// leaves the scan to read; its words are not read twice, since they count as already on the page.
 fn has_own_text(r: &mut PageRenderer, page: usize) -> bool {
-    own_text(r, page).is_ok_and(|t| t.glyphs.iter().any(|g| !g.text.trim().is_empty()))
+    own_words(r, page) > 0
+}
+
+/// How many words `page` has of its own ([`own_text`]): runs of glyphs that are not blank, split
+/// at word breaks and line ends.
+fn own_words(r: &mut PageRenderer, page: usize) -> usize {
+    let Ok(t) = own_text(r, page) else { return 0 };
+    let mut words = 0;
+    let mut previous: Option<(usize, bool)> = None;
+    for (i, g) in t.glyphs.iter().enumerate() {
+        let blank = g.text.trim().is_empty();
+        let line = t.line_of.get(i).map_or(0, |l| *l as usize);
+        let breaks = t.space_before.get(i).copied().unwrap_or(false);
+        let starts = match previous {
+            None => true,
+            Some((l, was_blank)) => was_blank || l != line || breaks,
+        };
+        if !blank && starts {
+            words += 1;
+        }
+        previous = Some((line, blank));
+    }
+    words
 }
 
 /// How much of `word` the `text` boxes cover, from 0 to 1. Boxes are `[x0, y0, x1, y1]` in page
@@ -205,6 +240,7 @@ impl Default for OcrSettings {
             language: "en".into(),
             skip_text_pages: true,
             native_text_only: false,
+            filled_scans: false,
             skip_text_files: false,
             force_ocr: false,
             engine: EngineChoice::default(),
@@ -851,8 +887,17 @@ impl OcrSteps {
             .text
             .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
             .unwrap_or_default();
-        if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() && has_own_text(r, page) {
-            return Err(skip("the page already contains text"));
+        // A page with text of its own: skipped, or with `filled_scans` read and kept only when its
+        // picture holds more words than that text.
+        let mut min_words = 0;
+        if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() {
+            let own = own_words(r, page);
+            if own > 0 {
+                if !settings.filled_scans {
+                    return Err(skip(HAS_TEXT));
+                }
+                min_words = own.saturating_add(1).max(FILLED_SCAN_WORDS);
+            }
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
@@ -899,6 +944,7 @@ impl OcrSteps {
             pixels_per_point: shot.width as f32 / info.width.max(1e-3),
             info,
             existing,
+            min_words,
             strategy: settings.strategy,
             options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
             output_mode: settings.output_mode,
@@ -922,6 +968,8 @@ pub struct OcrShot {
     info: PageInfo,
     /// The boxes of the page's own text, in view space.
     existing: Vec<[f32; 4]>,
+    /// The fewest new words that make the reading stand ([`OcrSettings::filled_scans`]); 0: any.
+    min_words: usize,
     strategy: MergeStrategy,
     options: pdfcraft_ocr::RecognizeOptions,
     output_mode: OutputMode,
@@ -1012,6 +1060,11 @@ impl OcrShot {
             if missing > 0 {
                 notes.push(format!("{missing} characters had no font that could show them and appear as ? in the output"));
             }
+        }
+        // A page with text of its own whose picture holds too few words is a page with text, left
+        // as it was.
+        if words.len() < self.min_words {
+            return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(HAS_TEXT.into()), notes: Vec::new() };
         }
         OcrPage { page, words, already_on_page: already.len(), skipped: None, notes }
     }

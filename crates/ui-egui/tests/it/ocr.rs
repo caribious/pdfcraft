@@ -327,6 +327,38 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
     assert!(!toast.contains("ecogniz") && !toast.contains("already had text"), "{toast:?}");
 }
 
+/// A filled-in form (a scan of the printed form with the filled-in values typed over it as real
+/// text) is read by Edit all the same: the picture holds most of the page's words, so it is no
+/// flyer with a background picture. The typed values are not read twice.
+#[test]
+fn editing_a_scanned_form_with_typed_values_recognizes_the_scan() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let filled = {
+        let mut s = Session::new();
+        let scan = include_bytes!("../../../../packaging/web/caripdf/e2e/proefscan.pdf").to_vec();
+        let id = s.open("scan.pdf", None, std::sync::Arc::new(scan), None).unwrap();
+        let (w, h) = {
+            let p = &s.get(id).unwrap().info.pages[0];
+            (p.width as f64, p.height as f64)
+        };
+        let value = AddedText { rect: [w * 0.55, h * 0.1, w * 0.9, h * 0.2], text: "Kralendijk 4711".into(), size: 60.0, ..Default::default() };
+        s.apply(id, Edit::AddText { page: 0, text: value }).unwrap();
+        s.save_bytes(id).unwrap().to_vec()
+    };
+    let mut h = edit_harness(filled);
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.edit_text"));
+    crate::support::settle(&mut h);
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.can_undo(), Some("Recognize text"), "the scan under the typed values is read");
+    let blocks: Vec<String> = doc.text_blocks(0).into_iter().map(|b| b.text).collect();
+    assert!(blocks.iter().any(|t| t.contains("Holder")) && blocks.iter().any(|t| t.contains("NORTHWIND")), "{blocks:?}");
+    assert_eq!(blocks.iter().filter(|t| t.contains("Kralendijk")).count(), 1, "the typed value once: {blocks:?}");
+}
+
 /// A page that is not a scan when Edit looks at it is looked at again after the document changes:
 /// adding a picture of text that covers it turns it into a scan, and Edit then reads it (and does
 /// so once).
