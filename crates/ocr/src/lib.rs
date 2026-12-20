@@ -274,6 +274,57 @@ impl PlacedWord {
     }
 }
 
+/// Words read twice over: an engine can read one word on two overlapping lines, each time part
+/// of it (a frame drawn round two letters of a painted name made its own line: "DIVI" and
+/// "IVING" for DIVING). Two words whose boxes overlap side by side, on one row, and whose texts
+/// run on into each other (the end of the left one is the start of the right one) become one
+/// word: the texts joined at their overlap, across both boxes, as tall as the tighter of the two
+/// (the other took in whatever made its line). Other words are left as they are.
+pub fn join_overlapping_words(words: Vec<Word>) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::with_capacity(words.len());
+    for word in words {
+        let joined = out.iter_mut().rev().take(8).find_map(|kept| join_pair(kept, &word).map(|j| (kept, j)));
+        match joined {
+            Some((kept, j)) => *kept = j,
+            None => out.push(word),
+        }
+    }
+    out
+}
+
+/// `a` and `b` as one word, if they are one word read twice ([`join_overlapping_words`]).
+fn join_pair(a: &Word, b: &Word) -> Option<Word> {
+    let (left, right) = if a.rect[0] <= b.rect[0] { (a, b) } else { (b, a) };
+    let [l0, lt, l1, lb] = left.rect;
+    let [r0, rt, r1, rb] = right.rect;
+    let overlap = l1.min(r1) - r0;
+    let narrower = (l1 - l0).min(r1 - r0);
+    if !(overlap > 0.0 && narrower > 0.0 && overlap >= narrower * 0.2) {
+        return None;
+    }
+    // One row: each box's middle lies within the other's height.
+    let (lm, rm) = ((lt + lb) / 2.0, (rt + rb) / 2.0);
+    if !(rm >= lt && rm <= lb && lm >= rt && lm <= rb) {
+        return None;
+    }
+    let (lc, rc): (Vec<char>, Vec<char>) = (left.text.chars().collect(), right.text.chars().collect());
+    let same = |x: &[char], y: &[char]| x.iter().zip(y).all(|(p, q)| p.to_lowercase().eq(q.to_lowercase()));
+    // The longest end of the left word that starts the right one, at least two letters (one is
+    // too likely by chance), and not all of either word.
+    let k = (2..lc.len().min(rc.len())).rev().find(|&k| same(&lc[lc.len() - k..], &rc[..k]))?;
+    let text: String = lc.iter().chain(&rc[k..]).collect();
+    let tighter = if lb - lt <= rb - rt { left } else { right };
+    Some(Word {
+        text,
+        rect: [l0, tighter.rect[1], l1.max(r1), tighter.rect[3]],
+        confidence: match (left.confidence, right.confidence) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        },
+        source: left.source.clone(),
+    })
+}
+
 /// Helvetica's ascender and descender (em fractions): a word box spans about this much.
 const BOX_EM: f64 = 0.93;
 const DESCENT: f64 = 0.21;
@@ -807,6 +858,26 @@ mod tests {
     }
 
     /// After a Type3 word the text state goes back to Helvetica: the Latin words around a
+    /// One word read twice on overlapping lines ("DIVI", "IVING") becomes the word, as tall as the
+    /// tighter box; words beside each other, words on other rows and words that only overlap by
+    /// a letter by chance stay apart.
+    #[test]
+    fn a_word_read_twice_over_is_joined() {
+        let w = |t: &str, r: [f32; 4]| Word::new(t, r, "ocrs");
+        let joined = join_overlapping_words(vec![w("TOUCAN", [182.0, 375.0, 334.0, 395.0]), w("IVING", [383.0, 354.0, 501.0, 403.0]), w("DIVI", [362.0, 376.0, 443.0, 395.0])]);
+        let texts: Vec<&str> = joined.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, ["TOUCAN", "DIVING"]);
+        assert_eq!(joined[1].rect, [362.0, 376.0, 501.0, 395.0]);
+        // Side by side, not overlapping.
+        assert_eq!(join_overlapping_words(vec![w("DIVI", [0.0, 0.0, 40.0, 10.0]), w("IVING", [45.0, 0.0, 90.0, 10.0])]).len(), 2);
+        // Overlapping, but another row.
+        assert_eq!(join_overlapping_words(vec![w("DIVI", [0.0, 0.0, 40.0, 10.0]), w("IVING", [20.0, 20.0, 60.0, 30.0])]).len(), 2);
+        // Overlapping on a row, but the texts don't run on into each other.
+        assert_eq!(join_overlapping_words(vec![w("Holder", [0.0, 0.0, 40.0, 10.0]), w("Name", [30.0, 0.0, 60.0, 10.0])]).len(), 2);
+        // One letter in common is no proof.
+        assert_eq!(join_overlapping_words(vec![w("tax", [0.0, 0.0, 40.0, 10.0]), w("xylo", [30.0, 0.0, 60.0, 10.0])]).len(), 2);
+    }
+
     /// A bold word is set in Helvetica-Bold, fitted to its box with Helvetica-Bold's widths; the
     /// regular word after it goes back to Helvetica.
     #[test]
