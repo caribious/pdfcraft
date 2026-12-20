@@ -20,9 +20,9 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 
 #[test]
 fn home_shows_no_artcraft_community_card() {
-    // CariPDF leaves the upstream ArtCraft community card off the home screen.
+    // CaribiPDF leaves the upstream ArtCraft community card off the home screen.
     let h = harness(|_| {});
-    assert!(h.query_by_label("Welcome to CariPDF").is_some(), "the home screen is up");
+    assert!(h.query_by_label("Welcome to CaribiPDF").is_some(), "the home screen is up");
     assert!(h.query_by_label("Join the ArtCraft community").is_none());
     assert!(h.query_by_label("Join our Discord").is_none());
     assert!(crate::control::new_app().community_card_closed);

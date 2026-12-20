@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// CariPDF web e2e: drives the real web build in headless Chrome through its control layer
+// CaribiPDF web e2e: drives the real web build in headless Chrome through its control layer
 // (`?control` → window.pdfcraft) and checks the saved PDF with pdfcraft-cli.
 //
 //   node run.mjs                         against the local build in dist/web (served here)
@@ -98,7 +98,7 @@ async function main() {
   let server;
   if (!target) server = await serve(join(REPO, "dist/web"));
   const base = (target || server.url).replace(/\/$/, "");
-  console.log(`CariPDF e2e against ${base}\n(output: ${OUT})\n`);
+  console.log(`CaribiPDF e2e against ${base}\n(output: ${OUT})\n`);
 
   const c = await chrome();
   const { targetId } = await c.send("Target.createTarget", { url: "about:blank" });
@@ -152,9 +152,9 @@ async function main() {
     await s("Page.navigate", { url: `${base}${APP}?control` });
     await ready();
     const title = await js("return document.title;");
-    check("title is CariPDF", title === "CariPDF", title);
-    const welcome = await until("the welcome text", async () => (await api("ui.inspect", { query: "Welcome to CariPDF" })).count > 0);
-    check("welcome says CariPDF", !!welcome);
+    check("title is CaribiPDF", title === "CaribiPDF", title);
+    const welcome = await until("the welcome text", async () => (await api("ui.inspect", { query: "Welcome to CaribiPDF" })).count > 0);
+    check("welcome says CaribiPDF", !!welcome);
     check("no ArtCraft community card", (await api("ui.inspect", { query: "ArtCraft community" })).count === 0);
   });
 

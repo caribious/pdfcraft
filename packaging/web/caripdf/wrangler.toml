@@ -1,4 +1,4 @@
-# CariPDF web op Cloudflare: een kleine Worker serveert de bestanden uit R2.
+# CaribiPDF web op Cloudflare: een kleine Worker serveert de bestanden uit R2.
 # Workers static assets en Pages nemen maximaal 25 MiB per bestand; de app-wasm is ±114 MB.
 #   bash upload.sh                 → zet dist/release/pdfcraft-web-<versie>.zip in de bucket
 #   npx wrangler@3 deploy          → de Worker op pdf.caribious.com

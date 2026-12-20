@@ -563,7 +563,7 @@ impl PdfCraftApp {
             pending_urls: Vec::new(),
             startup_superseded: false,
             startup_files: Vec::new(),
-            // CariPDF: the home screen leaves out the ArtCraft community card.
+            // CaribiPDF: the home screen leaves out the ArtCraft community card.
             community_card_closed: true,
             embedded: false,
             renderer: None,

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// CariPDF portal e2e: the sign-in page on "/" (portal/) with the real web build at "/app", in headless
+// CaribiPDF portal e2e: the sign-in page on "/" (portal/) with the real web build at "/app", in headless
 // Chrome, against a stand-in for Supabase: every request to the Caribious project is answered here
 // (DevTools Fetch interception), so no real account, password or file is used.
 //
 //   node portal.mjs          (needs dist/web from `trunk build --release` and target/release/pdfcraft-cli)
 //
-// Walks: sign in → 2FA code → My files → open a PDF in the editor → Save writes it back (upsert) →
-// Save As asks a name → a new file → Delete → sign out. Also: an account
-// without 2FA and an account without access are turned away. Exit 1 on any ✗.
+// Walks: sign in with the password (no 2FA, Caribious §524) → My files → open a PDF in the editor →
+// Save writes it back (upsert) → Save As asks a name → a new file → Delete → sign out. Also: an
+// account without 2FA gets in, and an account without access is turned away. Exit 1 on any ✗.
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, existsSync, statSync, writeFileSync } from "node:fs";
@@ -86,7 +86,7 @@ function answer(method, url, headers, body) {
     fake.aal = "aal2";
     return json(200, session("aal2"));
   }
-  if (p === "/rest/v1/rpc/caripdf_user") return json(200, fake.allowed && fake.aal === "aal2");
+  if (p === "/rest/v1/rpc/caripdf_user") return json(200, fake.allowed); // §524: no aal2 needed
   if (p === `/storage/v1/object/list/caripdf-files`) {
     const b = JSON.parse(body.toString() || "{}");
     if (b.prefix !== UID) return json(200, []);
@@ -155,7 +155,7 @@ async function chrome() {
 async function main() {
   if (!existsSync(join(WEB, "index.html"))) throw new Error("no dist/web: run trunk build --release in apps/pdfcraft-web");
   const server = await serve();
-  console.log(`CariPDF portal e2e against ${server.url} (Supabase stand-in)\n(output: ${OUT})\n`);
+  console.log(`CaribiPDF portal e2e against ${server.url} (Supabase stand-in)\n(output: ${OUT})\n`);
   const c = await chrome();
   const { targetId } = await c.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await c.send("Target.attachToTarget", { targetId, flatten: true });
@@ -217,9 +217,6 @@ async function main() {
     await js(`document.getElementById("email").value = "test@example.com"; document.getElementById("password").value = ${JSON.stringify(password)};
       document.querySelector("#signin-form button").click();`);
   };
-  const verify = async (code) => {
-    await js(`document.getElementById("code").value = ${JSON.stringify(code)}; document.querySelector("#mfa-form button").click();`);
-  };
   const shot = async (name) => {
     const { data } = await s("Page.captureScreenshot", { format: "png" });
     writeFileSync(join(OUT, `${name}.png`), Buffer.from(data, "base64"));
@@ -238,17 +235,12 @@ async function main() {
     check("a wrong password is refused", /Invalid login/.test(err), err);
   });
 
-  // 2. The right password asks for the 2FA code; a wrong code is refused; the right one opens My files.
-  await step("2FA", async () => {
+  // 2. The right password opens My files straight away: no 2FA code is asked (§524).
+  await step("password only", async () => {
     await signIn("right");
-    await until("the 2FA form", () => visible("mfa"));
-    check("the password leads to the 2FA code", true);
-    await verify("000000");
-    const err = await until("an error", async () => (await visible("mfa-error")) && text("mfa-error"));
-    check("a wrong code is refused", /Invalid/.test(err), err);
-    await verify("123456");
     await until("My files", () => visible("files"));
-    check("the code opens My files", true);
+    check("the password alone opens My files", true);
+    check("no 2FA form on the page", !(await js(`return !!document.getElementById("mfa") || !!document.getElementById("code");`)));
   });
 
   // 3. My files lists the own folder.
@@ -362,19 +354,19 @@ async function main() {
     check("Sign out returns to the sign-in form", true);
   });
 
-  // 9. An account without 2FA, and one without access, are turned away.
+  // 9. An account without 2FA gets in; one without access is turned away.
   await step("no 2FA", async () => {
     fake.factors = [];
     await signIn("right");
-    const err = await until("an error", async () => (await visible("signin")) && (await visible("signin-error")) && text("signin-error"));
-    check("an account without 2FA is sent to set it up", /two-step verification/.test(err), err);
+    await until("My files", () => visible("files"));
+    check("an account without 2FA gets in", true);
     fake.factors = [{ id: "f1", factor_type: "totp", status: "verified", friendly_name: "app" }];
+    await js(`document.getElementById("signout").click();`);
+    await until("the sign-in form", () => visible("signin"));
   });
   await step("no access", async () => {
     fake.allowed = false;
     await signIn("right");
-    await until("the 2FA form", () => visible("mfa"));
-    await verify("123456");
     const err = await until("an error", async () => (await visible("signin")) && (await visible("signin-error")) && text("signin-error"));
     check("an account without access is turned away", /no access/.test(err), err);
   });

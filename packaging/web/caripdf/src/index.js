@@ -1,4 +1,4 @@
-// CariPDF web: serveert de statische app uit R2 met de headers uit packaging/web/README.md.
+// CaribiPDF web: serveert de statische app uit R2 met de headers uit packaging/web/README.md.
 const TYPES = {
   html: "text/html; charset=utf-8",
   js: "text/javascript; charset=utf-8",

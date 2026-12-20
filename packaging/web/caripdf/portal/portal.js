@@ -1,4 +1,4 @@
-// CariPDF portal (pdf.caribious.com): sign in with the Caribious account and 2FA (aal2), keep your own
+// CaribiPDF portal (pdf.caribious.com): sign in with the Caribious account (password only, §524), keep your own
 // PDFs in the private bucket `caripdf-files` (Caribious §523: only the owner, under `<user id>/`), and
 // edit them in the PdfCraft editor at /app, hosted through its postMessage bridge (`?host=parent`):
 //   to the editor:   { type: "pdfcraft:open", name, bytes }
@@ -20,7 +20,7 @@
     auth: { storageKey: "caripdfSession", persistSession: true, autoRefreshToken: true },
   });
 
-  let user = null; // the signed-in user (aal2)
+  let user = null; // the signed-in user
   let current = null; // the file last opened or saved in the editor: { name } (null: a new document)
   // The editor can hold several documents: each one it saves names itself, and this maps that name to
   // the file in My files it belongs to (set when it was opened from there or saved there).
@@ -31,7 +31,7 @@
 
   // ---- views ----
   function show(view) {
-    for (const id of ["signin", "mfa", "files", "editor"]) $(id).hidden = id !== view;
+    for (const id of ["signin", "files", "editor"]) $(id).hidden = id !== view;
     document.body.classList.toggle("editing", view === "editor");
     const signedIn = view === "files" || view === "editor";
     $("who").hidden = $("signout").hidden = !signedIn;
@@ -73,67 +73,20 @@
     }
   });
 
-  let mfaFactor = null;
-  let mfaChallenge = null;
-  // Signed in with the password (aal1) or already with 2FA (aal2): ask for the code if needed.
+  // Signed in with the password: Caribious §524 lets CaribiPDF in without 2FA (Johan, 20-12-2026),
+  // so the session from the password grant is enough. The bucket's rules still decide what it may touch.
   async function afterPassword() {
-    const { data: level, error: e } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
-    if (e) return signOut(message(e));
-    if (level.currentLevel === "aal2") return enter();
-    const { data: factors, error: fe } = await sb.auth.mfa.listFactors();
-    if (fe) return signOut(message(fe));
-    const totp = (factors.totp || []).filter((f) => f.status === "verified");
-    const phone = (factors.phone || []).filter((f) => f.status === "verified");
-    if (!totp.length && !phone.length) {
-      return signOut("Your account has no two-step verification yet. Set it up in the Caribious portal first, then sign in here.");
-    }
-    mfaFactor = totp[0] || phone[0];
-    mfaChallenge = null;
-    if (!totp.length) {
-      // Only the phone factor: the code arrives as a notification in the Caribious app.
-      const { data: ch, error: ce } = await sb.auth.mfa.challenge({ factorId: mfaFactor.id });
-      if (ce) return signOut(message(ce));
-      mfaChallenge = ch.id;
-      $("mfa-hint").textContent = "We sent a 6-digit code to your Caribious app. Enter it here.";
-    } else {
-      $("mfa-hint").textContent = "Enter the 6-digit code from your authenticator app.";
-    }
-    $("code").value = "";
-    show("mfa");
-    $("code").focus();
+    await enter();
   }
 
-  $("mfa-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    error("mfa-error", "");
-    const button = ev.submitter;
-    if (button) button.disabled = true;
-    try {
-      let challengeId = mfaChallenge;
-      if (!challengeId) {
-        const { data: ch, error: ce } = await sb.auth.mfa.challenge({ factorId: mfaFactor.id });
-        if (ce) throw ce;
-        challengeId = ch.id;
-      }
-      const { error: ve } = await sb.auth.mfa.verify({ factorId: mfaFactor.id, challengeId, code: $("code").value.trim() });
-      if (ve) throw ve;
-      mfaChallenge = null;
-      await enter();
-    } catch (e) {
-      error("mfa-error", message(e));
-    } finally {
-      if (button) button.disabled = false;
-    }
-  });
-
-  // Signed in with 2FA: may this account use CariPDF at all (Caribious admin, reseller or active staff)?
+  // Signed in: may this account use CaribiPDF at all (Caribious admin, reseller or active staff)?
   async function enter() {
     const { data: u } = await sb.auth.getUser();
     user = u && u.user;
     if (!user) return signOut("Your session has ended. Please sign in again.");
     const { data: allowed, error: e } = await sb.rpc("caripdf_user");
     if (e) return signOut(message(e));
-    if (allowed !== true) return signOut("This account has no access to CariPDF.");
+    if (allowed !== true) return signOut("This account has no access to CaribiPDF.");
     $("who").textContent = user.email || "";
     show("files");
     idle.reset();

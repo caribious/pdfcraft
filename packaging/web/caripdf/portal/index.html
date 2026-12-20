@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>CariPDF</title>
-    <!-- CariPDF on pdf.caribious.com: sign in with your Caribious account (with 2FA), keep your own PDFs,
+    <title>CaribiPDF</title>
+    <!-- CaribiPDF on pdf.caribious.com: sign in with your Caribious account (with 2FA), keep your own PDFs,
          and edit them in the PdfCraft editor (/app), which this page hosts through its postMessage bridge. -->
     <link rel="stylesheet" href="/portal/portal.css" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
@@ -12,7 +12,7 @@
   </head>
   <body>
     <header class="bar">
-      <span class="brand">CariPDF</span>
+      <span class="brand">CaribiPDF</span>
       <span class="who" id="who" hidden></span>
       <button class="link" id="signout" hidden>Sign out</button>
     </header>
@@ -28,15 +28,6 @@
       <p class="error" id="signin-error" hidden></p>
     </main>
 
-    <main id="mfa" class="card" hidden>
-      <h1>Two-step verification</h1>
-      <p class="muted" id="mfa-hint">Enter the 6-digit code from your authenticator app.</p>
-      <form id="mfa-form">
-        <label>Code <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required /></label>
-        <button type="submit" class="primary">Verify</button>
-      </form>
-      <p class="error" id="mfa-error" hidden></p>
-    </main>
 
     <main id="files" class="wide" hidden>
       <div class="row">
@@ -61,7 +52,7 @@
         <span class="name" id="doc-name"></span>
         <span class="status" id="save-status"></span>
       </div>
-      <iframe id="app" title="CariPDF editor"></iframe>
+      <iframe id="app" title="CaribiPDF editor"></iframe>
     </section>
 
     <div id="toast" class="toast" hidden></div>

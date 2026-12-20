@@ -567,7 +567,7 @@ pub fn tr(lang: Lang, s: &str) -> &str {
 }
 
 /// The name this build shows, in place of the upstream name.
-pub const SHOWN_NAME: &str = "CariPDF";
+pub const SHOWN_NAME: &str = "CaribiPDF";
 const UPSTREAM_NAME: &str = "PdfCraft";
 
 /// `text` with the upstream name as this build shows it. The text comes back as it is when it
