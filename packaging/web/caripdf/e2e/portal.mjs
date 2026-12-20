@@ -61,6 +61,7 @@ const fake = {
   store: new Map([["Proef.pdf", readFileSync(FIXTURE)]]),
   uploads: [], // { path, upsert, bytes }
   aal: "aal1",
+  uploadDelay: 0,
 };
 const user = () => ({ id: UID, aud: "authenticated", role: "authenticated", email: "test@example.com", factors: fake.factors, app_metadata: {}, user_metadata: {} });
 const session = (aal) => ({ access_token: jwt(aal), token_type: "bearer", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: "r1", user: user() });
@@ -173,6 +174,8 @@ async function main() {
         }
       }
       const a = answer(r.method, r.url, r.headers, body);
+      // Uploads take a moment, as over a real connection: the page must say it is busy meanwhile.
+      if ((r.method === "POST" || r.method === "PUT") && /\/storage\/v1\/object\/caripdf-files\//.test(r.url)) await sleep(fake.uploadDelay || 0);
       await s("Fetch.fulfillRequest", {
         requestId: msg.params.requestId,
         responseCode: a.status,
@@ -253,6 +256,52 @@ async function main() {
     const names = await until("the list", () => js(`const r = [...document.querySelectorAll("#list tbody td.name button")].map((b) => b.textContent); return r.length ? r : null;`));
     check("My files lists the own file", names.join() === "Proef.pdf", names.join());
     await shot("2-my-files");
+  });
+
+  // 3b. Upload PDF: a real click opens the file chooser, and the chosen PDF lands in the own folder.
+  await step("upload", async () => {
+    await s("Page.setInterceptFileChooserDialog", { enabled: true });
+    let chooser = null;
+    c.on((msg) => { if (msg.sessionId === sessionId && msg.method === "Page.fileChooserOpened") chooser = msg.params; });
+    const box = await js(`const r = document.querySelector("label.button").getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 };`);
+    for (const type of ["mousePressed", "mouseReleased"]) await s("Input.dispatchMouseEvent", { type, x: box.x, y: box.y, button: "left", clickCount: 1 });
+    await until("the file chooser", async () => chooser, 5000).catch(() => null);
+    check("Upload PDF opens the file chooser", !!chooser);
+    const before = fake.uploads.length;
+    const { root } = await s("DOM.getDocument", {});
+    const { nodeId } = await s("DOM.querySelector", { nodeId: root.nodeId, selector: "#upload" });
+    await s("DOM.setFileInputFiles", { nodeId, files: [FIXTURE] });
+    const up = await until("an upload", async () => fake.uploads.length > before && fake.uploads.at(-1), 10000).catch(() => null);
+    check("the chosen PDF is uploaded to the own folder", !!up && up.path === `${UID}/proefscan.pdf`, JSON.stringify(up) + " " + (await text("files-error")));
+    await until("two files", () => js(`return document.querySelectorAll("#list tbody tr").length === 2;`), 10000);
+    fake.store.delete("proefscan.pdf");
+    await js(`document.querySelector("#list tbody tr") && 0`);
+    await s("Page.setInterceptFileChooserDialog", { enabled: false });
+  });
+
+  // 3c. A PDF dropped on My files is uploaded, with "Uploading …" shown while it goes; a dropped
+  // file that is no PDF is refused with the reason.
+  await step("drop", async () => {
+    const pdf = readFileSync(FIXTURE).toString("base64");
+    const drop = (name, type, b64) => js(`
+      const bytes = Uint8Array.from(atob(${JSON.stringify(b64)}), (c) => c.charCodeAt(0));
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+      document.getElementById("files").dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));`);
+    fake.uploadDelay = 1500;
+    const before = fake.uploads.length;
+    await drop("Dropped.pdf", "application/pdf", pdf);
+    const shown = await until("the busy line", async () => (await visible("busy")) && text("busy-text"), 3000).catch(() => null);
+    check("an upload shows it is busy", shown === "Uploading Dropped.pdf…", String(shown));
+    const up = await until("an upload", async () => fake.uploads.length > before && fake.uploads.at(-1), 10000).catch(() => null);
+    check("a dropped PDF is uploaded", !!up && up.path === `${UID}/Dropped.pdf`, JSON.stringify(up));
+    await until("the busy line gone", async () => !(await visible("busy")), 5000);
+    fake.uploadDelay = 0;
+    await drop("photo.jpg", "image/jpeg", Buffer.from("not a pdf").toString("base64"));
+    const err = await until("an error", async () => (await visible("files-error")) && text("files-error"), 3000).catch(() => "");
+    check("a dropped file that is no PDF is refused", /not a PDF/.test(err), err);
+    fake.store.delete("Dropped.pdf");
+    await js(`document.getElementById("files-error").hidden = true;`);
   });
 
   // 4. Opening a file shows it in the editor.

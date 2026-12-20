@@ -38,3 +38,7 @@ td.name button { border: none; background: none; padding: 0; color: var(--brand)
 #app { flex: 1; width: 100%; border: 0; display: block; }
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 6px; max-width: calc(100% - 32px); }
 body.editing .bar { display: none; }
+.busy { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; color: var(--ink); }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+body.dropping #files { outline: 2px dashed var(--brand); outline-offset: 12px; border-radius: 8px; }

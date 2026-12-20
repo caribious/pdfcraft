@@ -260,12 +260,20 @@
     for (let i = 2; ; i++) if (!exists(`${stem} (${i}).pdf`)) return `${stem} (${i}).pdf`;
   }
 
-  $("upload").addEventListener("change", async (ev) => {
-    const picked = [...ev.target.files];
-    ev.target.value = "";
+  // Upload picked or dropped files into the own folder, one by one, saying what is happening: an
+  // upload can take a while, and a page that shows nothing meanwhile looks as if nothing happened.
+  let uploading = 0;
+  async function uploadFiles(list) {
+    const picked = [...list];
     error("files-error", "");
     for (const file of picked) {
+      if (!/\.pdf$/i.test(file.name) && file.type !== "application/pdf") {
+        error("files-error", `${file.name} is not a PDF: only PDFs can be kept here.`);
+        continue;
+      }
       let name = cleanName(file.name);
+      uploading++;
+      busy(`Uploading ${name}…`);
       try {
         if (exists(name) && !confirm(`${name} already exists. Replace it?`)) name = freeName(name);
         await store(name, await file.arrayBuffer(), true);
@@ -273,8 +281,38 @@
         toast(`${name} uploaded`);
       } catch (e) {
         error("files-error", "Couldn't upload " + file.name + ": " + message(e));
+      } finally {
+        uploading--;
+        busy("");
       }
     }
+  }
+  function busy(text) {
+    $("busy-text").textContent = text;
+    $("busy").hidden = !text;
+  }
+
+  $("upload").addEventListener("change", (ev) => {
+    const list = [...ev.target.files];
+    ev.target.value = "";
+    uploadFiles(list);
+  });
+
+  // A PDF dropped on My files is uploaded. Anywhere else on this page a drop does nothing (the
+  // browser would otherwise leave the page to show the file); the editor takes its own drops.
+  window.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    const onFiles = !$("files").hidden && ev.dataTransfer && [...ev.dataTransfer.types].includes("Files");
+    ev.dataTransfer.dropEffect = onFiles ? "copy" : "none";
+    document.body.classList.toggle("dropping", !!onFiles);
+  });
+  window.addEventListener("dragleave", (ev) => {
+    if (!ev.relatedTarget) document.body.classList.remove("dropping");
+  });
+  window.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    document.body.classList.remove("dropping");
+    if (!$("files").hidden && ev.dataTransfer && ev.dataTransfer.files.length) uploadFiles(ev.dataTransfer.files);
   });
 
   // ---- the editor ----
@@ -397,7 +435,7 @@
   }
 
   window.addEventListener("beforeunload", (ev) => {
-    if (dirty) {
+    if (dirty || uploading) {
       ev.preventDefault();
       ev.returnValue = "";
     }

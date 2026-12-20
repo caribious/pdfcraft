@@ -45,7 +45,8 @@
         <label class="button">Upload PDF<input id="upload" type="file" accept="application/pdf,.pdf" multiple hidden /></label>
         <button id="new">Open the editor</button>
       </div>
-      <p class="muted">Only you can see these files. PDFs up to 50 MB.</p>
+      <p class="muted">Only you can see these files. PDFs up to 50 MB; you can also drop them here.</p>
+      <p class="busy" id="busy" hidden><span class="spinner"></span><span id="busy-text"></span></p>
       <p class="error" id="files-error" hidden></p>
       <table id="list">
         <thead><tr><th>Name</th><th>Changed</th><th class="num">Size</th><th></th></tr></thead>
