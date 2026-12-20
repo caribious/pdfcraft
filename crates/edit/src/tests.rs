@@ -8708,6 +8708,29 @@ fn editing_text_keeps_an_overlapping_watermark_and_covered_paragraphs() {
     assert_eq!(listed(&reopen(&ocr)), ["Goodbye world"]);
 }
 
+/// OCR words (invisible text) on one row join across a word space of the smaller of the two,
+/// when they are near one size: a large picture-letter read as a word (a logo's "D") does not
+/// take in the name beside it, even close by, while words of about one size a space apart still
+/// make one paragraph.
+#[test]
+fn a_large_ocr_letter_does_not_swallow_the_word_beside_it() {
+    let word = |x: f64, size: f64, text: &str| format!("BT /F1 {size} Tf 3 Tr 1 0 0 1 {x} 500 Tm ({text}) Tj ET ");
+    let texts = |content: &str| {
+        let mut t: Vec<String> = text::text_blocks(&text_page(content), 0).unwrap().into_iter().map(|b| b.text).collect();
+        t.sort();
+        t
+    };
+    // A D of 45 (0.722 em wide) ends at 132.5; 18 later TOUCAN at 29; DIVING 28 after it.
+    let logo = [word(100.0, 45.0, "D"), word(150.5, 29.0, "TOUCAN"), word(300.0, 29.0, "DIVING")].concat();
+    assert_eq!(texts(&logo), ["D", "DIVING", "TOUCAN"]);
+    // Closer by, 12 apart, it is still a picture beside a name.
+    let close = [word(100.0, 45.0, "D"), word(144.5, 29.0, "TOUCAN")].concat();
+    assert_eq!(texts(&close), ["D", "TOUCAN"]);
+    // A space of 8 between words of 29, or of 31 and 29, is a word space.
+    assert_eq!(texts(&[word(100.0, 29.0, "Hello"), word(181.0, 29.0, "world")].concat()), ["Hello world"]);
+    assert_eq!(texts(&[word(100.0, 31.0, "Hello"), word(184.0, 29.0, "world")].concat()), ["Hello world"]);
+}
+
 #[test]
 fn paragraphs_move_and_rewrap_to_a_new_width() {
     let para = "BT /F1 10 Tf 12 TL 100 700 Td (One two three four five six seven) Tj T* (eight nine ten eleven twelve) Tj ET";

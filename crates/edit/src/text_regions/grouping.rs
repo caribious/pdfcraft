@@ -299,8 +299,12 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let larger = prev.size.max(line.size);
             let smaller_rise = if prev.size < line.size { rise } else { -rise };
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
-            // is a table cell or a tab stop, which a rewrite would close up.
-            let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
+            // is a table cell or a tab stop, which a rewrite would close up. The space is the
+            // smaller word's, and words far apart in size are no one line of text: a large
+            // picture-letter read as a word (a logo's initial) would otherwise take in the name
+            // beside it. Words read off one line come out within a few percent of each other.
+            let scanned = !mixed
+                || (invisible(prev) == invisible(line) && (!invisible(line) || (gap < smaller * 0.6 && larger < smaller * 1.4)));
             scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)

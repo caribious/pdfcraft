@@ -98,20 +98,26 @@ pub fn is_rule(image: &OcrImage, rect: [f32; 4]) -> bool {
 
 /// The ink in `rect` (image pixels, `[left, top, right, bottom]`), or `None` when there is too
 /// little to measure. Rows and columns that are nearly all ink are a ruled line the word sits on or
-/// beside, not letters, and their pixels are left out; so is a row or column with a single speck. A box that
-/// would shrink to less than half its height is left as it was: what was found is not the word.
+/// beside, not letters, and their pixels are left out; so is a row or column with a single speck, and
+/// a short line apart from the letters, above or below them (the edge of a frame or a drawing that
+/// crosses the box). A box that would shrink to less than half its height is left as it was, what
+/// was found is not the word, unless the ink runs across the box: then the reader drew the box
+/// too tall round a line of letters.
 pub fn measure(image: &OcrImage, rect: [f32; 4]) -> Option<Ink> {
     let g = Grid::of(image, rect)?;
     let (x0, y0, x1, y1, h) = (g.x0, g.y0, g.x1, g.y1, g.y1 - g.y0);
     let dark = |x: i64, y: i64| g.ink(x, y) && !g.on_rule(x, y);
     // A row (column) counts when it holds at least two ink pixels off the rules.
     let row = |y: i64| (x0..x1).filter(|&x| dark(x, y)).count() >= 2;
-    let col = |x: i64| (y0..y1).filter(|&y| dark(x, y)).count() >= 2;
     let rows: Vec<i64> = (y0..y1).filter(|&y| row(y)).collect();
+    let rows = without_stray_lines(&rows, &dark, x0, x1);
+    let (&top, &bottom) = (rows.first()?, rows.last()?);
+    let col = |x: i64| (top..=bottom).filter(|&y| dark(x, y)).count() >= 2;
     let cols: Vec<i64> = (x0..x1).filter(|&x| col(x)).collect();
-    let (&top, &bottom, &left, &right) = (rows.first()?, rows.last()?, cols.first()?, cols.last()?);
+    let (&left, &right) = (cols.first()?, cols.last()?);
     let ink_h = bottom.saturating_sub(top).saturating_add(1);
-    if ink_h * 2 < h {
+    let ink_w = right.saturating_sub(left).saturating_add(1);
+    if ink_h * 2 < h && ink_w * 10 < (x1 - x0) * 8 {
         return None;
     }
     let mut runs: Vec<i64> = Vec::new();
@@ -129,6 +135,42 @@ pub fn measure(image: &OcrImage, rect: [f32; 4]) -> Option<Ink> {
     runs.sort_unstable();
     let stroke = *runs.get(runs.len() / 2)? as f32;
     Some(Ink { rect: [left as f32, top as f32, right.saturating_add(1) as f32, bottom.saturating_add(1) as f32], stroke })
+}
+
+/// `rows` (the rows holding ink, in order) without the bands of them that are a stray line: a
+/// band set apart from the main band (the one with the most ink) by blank rows, at most a few
+/// rows high, whose ink runs on in one stroke at least four times as long as the band is high. An
+/// i's dot or an accent is as wide as it is high and stays.
+fn without_stray_lines(rows: &[i64], dark: &dyn Fn(i64, i64) -> bool, x0: i64, x1: i64) -> Vec<i64> {
+    let mut bands: Vec<&[i64]> = Vec::new();
+    let mut start = 0;
+    for i in 1..=rows.len() {
+        if i == rows.len() || rows[i] > rows[i - 1] + 1 {
+            bands.push(&rows[start..i]);
+            start = i;
+        }
+    }
+    let ink = |band: &[i64]| band.iter().map(|&y| (x0..x1).filter(|&x| dark(x, y)).count()).sum::<usize>();
+    let Some(main) = (0..bands.len()).max_by_key(|&i| ink(bands[i])) else { return Vec::new() };
+    let main_h = bands[main].len() as i64;
+    let longest_run = |band: &[i64]| {
+        band.iter()
+            .map(|&y| {
+                let (mut best, mut n) = (0i64, 0i64);
+                for x in x0..x1 {
+                    n = if dark(x, y) { n + 1 } else { 0 };
+                    best = best.max(n);
+                }
+                best
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    let stray = |band: &[i64]| {
+        let high = band.len() as i64;
+        high * 4 <= main_h && longest_run(band) >= high.max(2) * 4
+    };
+    bands.iter().enumerate().filter(|&(i, band)| i == main || !stray(band)).flat_map(|(_, band)| band.iter().copied()).collect()
 }
 
 /// The strokes' thickness in em: `ink.stroke` against the size `text` is set at when its ink
@@ -302,6 +344,35 @@ mod tests {
         assert_eq!(spacing("HIH", &ink(natural), face, false), 0.0);
         assert_eq!(spacing("HIH", &ink(natural + 0.02 * size as f32 * 2.0), face, false), 0.0, "too little to tell");
         assert_eq!(spacing("H", &ink(natural * 3.0), face, false), 0.0);
+    }
+
+    /// A short line under (or over) the word, apart from it, is a frame's or a drawing's edge
+    /// crossing the box, not part of the letters; a dot over an i, as wide as it is tall, is.
+    #[test]
+    fn a_line_apart_from_the_letters_is_left_out() {
+        let mut ink = stems(4);
+        ink.push([30, 58, 60, 60]);
+        let img = image(100, 80, &ink);
+        assert_eq!(measure(&img, [5.0, 5.0, 95.0, 65.0]).unwrap().rect, [20.0, 20.0, 64.0, 50.0], "a line under the word");
+        let mut ink = stems(4);
+        ink.push([10, 10, 80, 12]);
+        let img = image(100, 80, &ink);
+        assert_eq!(measure(&img, [5.0, 5.0, 95.0, 65.0]).unwrap().rect, [20.0, 20.0, 64.0, 50.0], "a line over the word");
+        let mut ink = stems(4);
+        ink.push([40, 12, 44, 16]);
+        let img = image(100, 80, &ink);
+        assert_eq!(measure(&img, [5.0, 5.0, 95.0, 65.0]).unwrap().rect, [20.0, 12.0, 64.0, 50.0], "an i's dot");
+    }
+
+    /// A box the reader drew far taller than the line it holds is still tightened when the ink
+    /// runs across its width: those are the letters. A speck in such a box is no word.
+    #[test]
+    fn a_tall_box_round_a_line_of_letters_is_tightened() {
+        let ink: Vec<[u32; 4]> = [20u32, 40, 60].iter().map(|&x| [x, 40, x + 4, 70]).collect();
+        let img = image(100, 120, &ink);
+        assert_eq!(measure(&img, [18.0, 5.0, 66.0, 115.0]).unwrap().rect, [20.0, 40.0, 64.0, 70.0]);
+        let speck = image(100, 120, &[[40, 40, 44, 44]]);
+        assert!(measure(&speck, [18.0, 5.0, 66.0, 115.0]).is_none());
     }
 
     /// A stem as tall as the box (a B, an N) is a letter, not a rule: the box is cut to the
