@@ -17,7 +17,7 @@ use craft::behavior::{CanvasView, CursorIcon, PressPhase};
 use craft::draw::ui::transform::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TabKeys, TextEditor, TextEditorHost, TextReplacement, TextSelection,
 };
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -38,6 +38,7 @@ mod background;
 mod draft;
 mod image;
 mod layout;
+mod tab_order;
 
 pub(crate) use background::TextBackground;
 use draft::{ParagraphCover, ParagraphText};
@@ -990,6 +991,7 @@ fn open_by_click(
             if applied.is_some() {
                 // The clicked box opens next frame, from the document with that edit applied.
                 session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
+                session.pending_text_select = false;
                 return applied;
             }
         }
@@ -1002,6 +1004,7 @@ fn open_by_click(
 /// document's current inventory.
 fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) {
     session.pending_text_open = None;
+    let select_all = std::mem::take(&mut session.pending_text_select);
     let blocks = page_blocks(session, doc, page);
     let (Some(l), Some(xf)) = (blocks.get(block), session.page_xform(page, geo)) else { return };
     if doc.info.pages.get(page).is_none() {
@@ -1023,7 +1026,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     let max_width = if l.rows.len() == 1 { (right - b.left()).max(b.width()) } else { b.width() };
     let look = look_of(l);
     session.line_editor = Some(LineEditor {
-        selection: None,
+        selection: select_all.then(|| TextSelection::new(0, text.chars().count())),
         font_resource: None,
         page,
         block,
@@ -1285,6 +1288,15 @@ struct ParagraphHost<'a> {
     /// Where the laid-out text's top left is on screen.
     origin: Pos2,
     galley: Option<Arc<egui::Galley>>,
+    /// Tab (`true`) or Shift+Tab (`false`) was pressed: the paragraph closes and the one beside it opens.
+    tab: Option<bool>,
+}
+
+impl TabKeys for ParagraphHost<'_> {
+    fn tab(&mut self, selection: TextSelection, back: bool) -> Option<TextSelection> {
+        self.tab = Some(!back);
+        Some(selection)
+    }
 }
 
 /// The chars each row of `galley` holds, without its line break.
@@ -1361,6 +1373,10 @@ impl ParagraphHost<'_> {
 }
 
 impl TextEditorHost for ParagraphHost<'_> {
+    fn tab_keys(&mut self) -> Option<&mut dyn TabKeys> {
+        Some(self)
+    }
+
     fn text(&self) -> &str {
         &self.ed.text
     }
@@ -1509,14 +1525,14 @@ fn editor_session(
     // An editor opened in this pass takes the keys at once. The press that opened it may lie in the
     // paragraph's reach outside the editor, where the editor sees a click away: it doesn't apply it.
     let fresh = std::mem::replace(&mut ed.focus, false);
-    let (output, galley) = {
-        let mut host = ParagraphHost { ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None };
+    let (output, galley, tab) = {
+        let mut host = ParagraphHost { ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None, tab: None };
         // Escape cancels and selects the paragraph's box (Acrobat); ⌘Enter and a press on the page
         // background apply.
         let editor = TextEditor::new(tl!("Text editing line").to_string(), &mut host, Bind::bound(&mut selection)).esc_commits(false);
         // The focus reveal and hit area must stay on this page, even when the paragraph extends beyond it.
         let output = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, editor_rect);
-        (output, host.galley())
+        (output, host.galley(), host.tab)
     };
     ed.follow_selection(selection_before, selection);
     if ed.has_changes() {
@@ -1524,6 +1540,12 @@ fn editor_session(
     }
     let ended = output.ended.filter(|end| !(fresh && *end == EditorEnd::Commit));
     session.text_background.remember(&xf, page, block, galley, origin, text_color);
+    if let Some(forward) = tab
+        && ended.is_none()
+    {
+        ctx.request_repaint();
+        return tab_order::tab_from(session, doc, forward, geo);
+    }
     match ended {
         None => None,
         Some(EditorEnd::Cancel) => {
@@ -1893,7 +1915,8 @@ mod tests {
         let ctx = egui::Context::default();
         let faces = BTreeMap::new();
         let view = CanvasView::new(Rect::NOTHING, Point::ORIGIN, 1.0);
-        let mut host = ParagraphHost { ctx: &ctx, ed: &mut ed, faces: &faces, view, scale: 1.0, width: 400.0, origin: Pos2::ZERO, galley: None };
+        let mut host =
+            ParagraphHost { ctx: &ctx, ed: &mut ed, faces: &faces, view, scale: 1.0, width: 400.0, origin: Pos2::ZERO, galley: None, tab: None };
         host.replace(0..8, "", EditKind::Deleted);
         assert_eq!(ed.text, "text");
         assert!(ed.rise.is_empty(), "typing: {:?}", ed.rise);

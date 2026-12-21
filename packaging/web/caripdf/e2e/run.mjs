@@ -240,6 +240,13 @@ async function main() {
     await input("ui.key", { key: "Escape" }); await sleep(400);
     await input("ui.click", await at(name)); await sleep(600);
     check("one click opens the field again after Esc", (await openField())?.value === first);
+    // Shift+Tab goes back to the label, Tab on to the name again; no tab is typed.
+    await input("ui.key", { key: "Tab", modifiers: { shift: true } });
+    const before = await until("the field before", async () => { const v = (await openField())?.value; return v && v !== first && v; }, 5000).catch(() => null);
+    check("Shift+Tab goes to the field before", before === "Owner", String(before));
+    await input("ui.key", { key: "Tab" });
+    const after = await until("the field after", async () => { const v = (await openField())?.value; return v && v !== "Owner" && v; }, 5000).catch(() => null);
+    check("Tab goes to the next field", after === first, String(after));
     await input("ui.click", await offPage());
     await until("the field to close", async () => !(await openField()), 5000);
     // Back to the word the next steps look for.

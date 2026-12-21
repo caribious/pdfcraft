@@ -386,6 +386,8 @@ pub struct PageSession {
     /// queued edit has applied, so its index and geometry come from the document it now is (#2022).
     /// It is held as the paragraph's text and box, not an index: the edit can regroup the page.
     pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey)>,
+    /// `pending_text_open` was reached by Tab: it opens with its whole text selected.
+    pub(crate) pending_text_select: bool,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
     pub(crate) objects: crate::object_ui::ObjectSelection,
@@ -482,6 +484,7 @@ impl PageSession {
             line_editor: None,
             applied_editor: None,
             pending_text_open: None,
+            pending_text_select: false,
             text_background: Default::default(),
             move_background: Default::default(),
             objects: Default::default(),

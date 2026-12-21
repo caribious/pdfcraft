@@ -4038,6 +4038,127 @@ fn clicking_another_box_applies_the_open_paragraph_and_opens_that_box() {
     assert!(h.state().views[0].session.line_editor.is_none(), "a click beside the boxes closes the open one and opens nothing");
 }
 
+/// Tab applies the open paragraph and opens the next in reading order with its text selected; Shift+Tab
+/// goes back; past the last comes the first. No tab character is typed, and Enter is still a line break.
+#[test]
+fn tab_goes_from_paragraph_to_paragraph() {
+    // Written out of reading order: the row "Name  Value", then "City" below it.
+    let bytes = source_font_fixture_with_text(
+        "BT /F1 24 Tf 20 120 Td (City) Tj ET BT /F2 24 Tf 200 221 Td (Value) Tj ET BT /F1 24 Tf 20 220 Td (Name) Tj ET",
+    );
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "boxes.pdf", None, bytes).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let k = r.width() / 300.0;
+    let texts = |h: &Harness<'_, _>| {
+        let s: &pdfcraft_ui_egui::PdfCraftApp = h.state();
+        let mut t: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).into_iter().map(|b| b.text).collect();
+        t.sort();
+        t
+    };
+    let open = |h: &Harness<'_, _>| {
+        let s: &pdfcraft_ui_egui::PdfCraftApp = h.state();
+        s.views[0].session.line_editor.as_ref().map(|e| e.text.clone())
+    };
+    assert_eq!(texts(&h), ["City", "Name", "Value"]);
+    click_at(&mut h, egui::pos2(r.left() + 40.0 * k, r.top() + (300.0 - 228.0) * k));
+    assert_eq!(open(&h).as_deref(), Some("Name"));
+    let mut tab = |h: &mut Harness<'_, _>, modifiers| {
+        h.key_press_modifiers(modifiers, egui::Key::Tab);
+        h.run_steps(3);
+    };
+    // Unchanged: nothing is edited.
+    tab(&mut h, egui::Modifiers::NONE);
+    assert_eq!(open(&h).as_deref(), Some("Value"));
+    assert_eq!(h.state().session.get(h.state().views[0].id).unwrap().can_undo(), None);
+    // Its text is selected, so typing replaces it, and the next Tab applies it.
+    h.event(egui::Event::Text("New".into()));
+    h.run_steps(1);
+    assert_eq!(open(&h).as_deref(), Some("New"));
+    tab(&mut h, egui::Modifiers::NONE);
+    assert_eq!(open(&h).as_deref(), Some("City"));
+    assert_eq!(texts(&h), ["City", "Name", "New"]);
+    // Round from the last to the first, and back.
+    tab(&mut h, egui::Modifiers::NONE);
+    assert_eq!(open(&h).as_deref(), Some("Name"));
+    tab(&mut h, egui::Modifiers::SHIFT);
+    assert_eq!(open(&h).as_deref(), Some("City"));
+    tab(&mut h, egui::Modifiers::SHIFT);
+    assert_eq!(open(&h).as_deref(), Some("New"));
+    // A click opens one with nothing selected.
+    click_at(&mut h, egui::pos2(r.left() + 40.0 * k, r.top() + (300.0 - 228.0) * k));
+    assert_eq!(open(&h).as_deref(), Some("Name"));
+    assert!(h.state().views[0].session.line_editor.as_ref().unwrap().selection.is_none_or(|s| s.is_empty()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(1);
+    assert!(open(&h).unwrap().contains('\n'), "Enter is a line break");
+}
+
+/// Past a page's last paragraph Tab goes to the first on a later page, over a page without text, and
+/// brings it into view; Shift+Tab goes back.
+#[test]
+fn tab_goes_on_to_the_next_page_with_text() {
+    let streams = ["BT /F1 24 Tf 20 220 Td (First) Tj ET", "", "BT /F1 24 Tf 20 220 Td (Third) Tj ET"];
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R 6 0 R 8 0 R] /Count 3 /MediaBox [0 0 300 300] >>".to_string(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    for (i, stream) in streams.iter().enumerate() {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 5 + i * 2));
+        objs.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
+    }
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 700.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "pages.pdf", None, bytes).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let k = r.width() / 300.0;
+    click_at(&mut h, egui::pos2(r.left() + 40.0 * k, r.top() + 72.0 * k));
+    let open = |h: &Harness<'_, _>| {
+        let s: &pdfcraft_ui_egui::PdfCraftApp = h.state();
+        s.views[0].session.line_editor.as_ref().map(|e| (e.page, e.text.clone()))
+    };
+    assert_eq!(open(&h), Some((0, "First".to_string())));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(12);
+    assert_eq!(open(&h), Some((2, "Third".to_string())));
+    assert!(h.state().views[0].page_screen_rect(2).is_some(), "its page is shown");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(12);
+    assert_eq!(open(&h), Some((0, "First".to_string())));
+}
+
 // Regression test for #811: text typed into an open paragraph was not counted as unsaved work, so
 // closing the tab or quitting discarded it without the save prompt.
 #[test]
