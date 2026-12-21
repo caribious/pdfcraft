@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CaribiPDF</title>
-    <!-- CaribiPDF on pdf.caribious.com: sign in with your Caribious account (with 2FA), keep your own PDFs,
+    <!-- CaribiPDF on pdf.caribious.com: sign in with your Caribious account (password or passkey), keep your own PDFs,
          and edit them in the PdfCraft editor (/app), which this page hosts through its postMessage bridge. -->
     <link rel="stylesheet" href="/portal/portal.css" />
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
@@ -14,6 +14,7 @@
     <header class="bar">
       <span class="brand">CaribiPDF</span>
       <span class="who" id="who" hidden></span>
+      <button class="link" id="passkeys-open" hidden>Passkeys</button>
       <button class="link" id="signout" hidden>Sign out</button>
     </header>
 
@@ -25,9 +26,25 @@
         <label>Password <input id="password" type="password" autocomplete="current-password" required /></label>
         <button type="submit" class="primary">Sign in</button>
       </form>
+      <button id="passkey-signin" class="wide-button" hidden>Sign in with a passkey</button>
       <p class="error" id="signin-error" hidden></p>
     </main>
 
+    <main id="passkeys" class="wide" hidden>
+      <button class="link" id="passkeys-back">← My files</button>
+      <div class="row">
+        <h1>Passkeys</h1>
+        <span class="grow"></span>
+        <button id="passkey-add">Add a passkey</button>
+      </div>
+      <p class="muted">Sign in with Face ID, Touch ID, Windows Hello or a security key. Your password keeps working. Don't add a passkey on a shared computer.</p>
+      <p class="error" id="passkeys-error" hidden></p>
+      <table id="passkey-list" hidden>
+        <thead><tr><th>Name</th><th>Added</th><th>Last used</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="muted" id="passkeys-empty" hidden>No passkeys yet.</p>
+    </main>
 
     <main id="files" class="wide" hidden>
       <div class="row">

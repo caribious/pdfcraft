@@ -1,4 +1,4 @@
-// CaribiPDF portal (pdf.caribious.com): sign in with the Caribious account (password only, §524), keep your own
+// CaribiPDF portal (pdf.caribious.com): sign in with the Caribious account (password or passkey, no 2FA: §524), keep your own
 // PDFs in the private bucket `caripdf-files` (Caribious §523: only the owner, under `<user id>/`), and
 // edit them in the PdfCraft editor at /app, hosted through its postMessage bridge (`?host=parent`):
 //   to the editor:   { type: "pdfcraft:open", name, bytes }
@@ -29,12 +29,16 @@
   let appReady = false;
   let pendingOpen = null; // { name, bytes } waiting for pdfcraft:ready
 
+  // Passkeys (WebAuthn): only offered where the browser can do them.
+  const passkeysWork = !!(window.isSecureContext && window.PublicKeyCredential && sb.auth.signInWithPasskey);
+
   // ---- views ----
   function show(view) {
-    for (const id of ["signin", "files", "editor"]) $(id).hidden = id !== view;
+    for (const id of ["signin", "files", "passkeys", "editor"]) $(id).hidden = id !== view;
     document.body.classList.toggle("editing", view === "editor");
-    const signedIn = view === "files" || view === "editor";
+    const signedIn = view !== "signin";
     $("who").hidden = $("signout").hidden = !signedIn;
+    $("passkeys-open").hidden = view !== "files" || !passkeysWork;
   }
   function error(id, text) {
     $(id).textContent = text || "";
@@ -73,6 +77,32 @@
     }
   });
 
+  // Signing in with a passkey gives the same kind of session as the password; the browser lets the
+  // user pick the passkey, so no email is asked.
+  $("passkey-signin").hidden = !passkeysWork;
+  $("passkey-signin").addEventListener("click", async () => {
+    error("signin-error", "");
+    $("passkey-signin").disabled = true;
+    try {
+      const { error: e } = await sb.auth.signInWithPasskey();
+      if (e) throw e;
+      $("password").value = "";
+      await afterPassword();
+    } catch (e) {
+      error("signin-error", passkeyMessage(e, "No passkey was used. Try again, or sign in with your password."));
+    } finally {
+      $("passkey-signin").disabled = false;
+    }
+  });
+
+  // The browser reports a cancelled prompt and a missing passkey the same way (NotAllowedError).
+  function passkeyMessage(e, cancelled) {
+    const names = [e && e.name, e && e.cause && e.cause.name, e && e.originalError && e.originalError.name];
+    if (names.includes("NotAllowedError") || names.includes("AbortError") || /not allowed|timed out/i.test(message(e))) return cancelled;
+    if (names.includes("InvalidStateError")) return "This device already has a passkey for your account.";
+    return message(e);
+  }
+
   // Signed in with the password: Caribious §524 lets CaribiPDF in without 2FA (Johan, 20-12-2026),
   // so the session from the password grant is enough. The bucket's rules still decide what it may touch.
   async function afterPassword() {
@@ -107,6 +137,65 @@
     if (dirty && !confirm("You have unsaved changes. Sign out anyway?")) return;
     signOut("");
   });
+
+  // ---- managing passkeys ----
+  $("passkeys-open").addEventListener("click", async () => {
+    show("passkeys");
+    await listPasskeys();
+  });
+  $("passkeys-back").addEventListener("click", () => show("files"));
+
+  async function listPasskeys() {
+    error("passkeys-error", "");
+    const { data, error: e } = await sb.auth.passkey.list();
+    if (e) return error("passkeys-error", "Couldn't load your passkeys: " + message(e));
+    const keys = data || [];
+    const body = $("passkey-list").querySelector("tbody");
+    body.textContent = "";
+    for (const key of keys) {
+      const tr = document.createElement("tr");
+      const label = key.friendly_name || "Passkey";
+      for (const text of [label, when(key.created_at), when(key.last_used_at) || "Never"]) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        tr.append(td);
+      }
+      const actions = document.createElement("td");
+      actions.className = "actions";
+      const del = document.createElement("button");
+      del.textContent = "Delete";
+      del.className = "danger";
+      del.addEventListener("click", () => removePasskey(key.id, label));
+      actions.append(del);
+      tr.append(actions);
+      body.append(tr);
+    }
+    $("passkey-list").hidden = keys.length === 0;
+    $("passkeys-empty").hidden = keys.length !== 0;
+  }
+
+  $("passkey-add").addEventListener("click", async () => {
+    error("passkeys-error", "");
+    $("passkey-add").disabled = true;
+    try {
+      const { error: e } = await sb.auth.registerPasskey();
+      if (e) throw e;
+      await listPasskeys();
+      toast("Passkey added");
+    } catch (e) {
+      error("passkeys-error", passkeyMessage(e, "No passkey was added."));
+    } finally {
+      $("passkey-add").disabled = false;
+    }
+  });
+
+  async function removePasskey(id, label) {
+    if (!confirm(`Delete ${label}? You can no longer sign in with it.`)) return;
+    const { error: e } = await sb.auth.passkey.delete({ passkeyId: id });
+    if (e) return error("passkeys-error", "Couldn't delete the passkey: " + message(e));
+    await listPasskeys();
+    toast("Passkey deleted");
+  }
 
   // ---- inactivity ----
   const idle = {

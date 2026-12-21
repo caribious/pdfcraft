@@ -7,8 +7,10 @@
 //
 // Walks: sign in with the password (no 2FA, Caribious §524) → My files → open a PDF in the editor →
 // Save writes it back (upsert) → Save As asks a name → a new file → Delete → sign out. Also: an
-// account without 2FA gets in, and an account without access is turned away. Exit 1 on any ✗.
+// passkey is added, used to sign in and deleted (Chrome's virtual authenticator), an account
+// without 2FA gets in, and an account without access is turned away. Exit 1 on any ✗.
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +50,7 @@ function serve() {
       if (!existsSync(f) || statSync(f).isDirectory()) return res.writeHead(404).end();
       res.writeHead(200, { "Content-Type": types[extname(f)] || "application/octet-stream", "Cache-Control": "no-cache" });
       res.end(readFileSync(f));
-    }).listen(0, "127.0.0.1", () => ok({ url: `http://127.0.0.1:${s.address().port}`, close: () => s.close() }));
+    }).listen(0, "127.0.0.1", () => ok({ url: `http://localhost:${s.address().port}`, close: () => s.close() }));
   });
 }
 
@@ -61,6 +63,8 @@ const fake = {
   store: new Map([["Proef.pdf", readFileSync(FIXTURE)]]),
   uploads: [], // { path, upsert, bytes }
   aal: "aal1",
+  passkeys: [], // { id, friendly_name, created_at, credential }
+  challenge: "",
   uploadDelay: 0,
 };
 const user = () => ({ id: UID, aud: "authenticated", role: "authenticated", email: "test@example.com", factors: fake.factors, app_metadata: {}, user_metadata: {} });
@@ -78,6 +82,29 @@ function answer(method, url, headers, body) {
     return json(200, session("aal1"));
   }
   if (p === "/auth/v1/user") return json(200, user());
+  // Passkeys: the options as Supabase Auth gives them; a credential counts only for the challenge handed out.
+  if (p.startsWith("/auth/v1/passkeys")) {
+    const b = JSON.parse(body.toString() || "{}");
+    const challenged = () => JSON.parse(Buffer.from(b.credential.response.clientDataJSON, "base64url").toString()).challenge === fake.challenge;
+    if (p.endsWith("/options")) fake.challenge = randomBytes(32).toString("base64url");
+    const common = { challenge: fake.challenge, timeout: 60000 };
+    const expires_at = Math.floor(Date.now() / 1000) + 300;
+    if (p === "/auth/v1/passkeys/registration/options")
+      return json(200, { challenge_id: "c1", expires_at, options: { ...common, rp: { id: "localhost", name: "Caribious" }, user: { id: Buffer.from(UID).toString("base64url"), name: "test@example.com", displayName: "test@example.com" }, pubKeyCredParams: [{ type: "public-key", alg: -7 }], authenticatorSelection: { residentKey: "required", userVerification: "preferred" }, excludeCredentials: fake.passkeys.map((k) => ({ type: "public-key", id: k.credential })) } });
+    if (p === "/auth/v1/passkeys/registration/verify") {
+      if (!challenged()) return json(400, { error_description: "bad challenge" });
+      const key = { id: UID, friendly_name: "Test key", created_at: new Date().toISOString(), credential: b.credential.id };
+      fake.passkeys.push(key);
+      return json(200, key);
+    }
+    if (p === "/auth/v1/passkeys/authentication/options") return json(200, { challenge_id: "c2", expires_at, options: { ...common, rpId: "localhost", userVerification: "preferred", allowCredentials: [] } });
+    if (p === "/auth/v1/passkeys/authentication/verify") {
+      if (!challenged() || !fake.passkeys.some((k) => k.credential === b.credential.id)) return json(400, { error_description: "Passkey not recognised" });
+      return json(200, session("aal1"));
+    }
+    if (method === "GET") return json(200, fake.passkeys);
+    if (method === "DELETE") { fake.passkeys = fake.passkeys.filter((k) => k.id !== p.split("/").pop()); return json(200, {}); }
+  }
   if (p === "/auth/v1/logout") return { status: 204, type: "text/plain", body: Buffer.alloc(0) };
   if (p === "/auth/v1/factors/f1/challenge") return json(200, { id: "c1", type: "totp", expires_at: Math.floor(Date.now() / 1000) + 300 });
   if (p === "/auth/v1/factors/f1/verify") {
@@ -183,7 +210,7 @@ async function main() {
           { name: "Content-Type", value: a.type },
           { name: "Access-Control-Allow-Origin", value: server.url },
           { name: "Access-Control-Allow-Headers", value: "*" },
-          { name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, DELETE, OPTIONS" },
+          { name: "Access-Control-Allow-Methods", value: "GET, POST, PUT, PATCH, DELETE, OPTIONS" },
           { name: "Access-Control-Allow-Credentials", value: "true" },
         ],
         body: a.body.toString("base64"),
@@ -363,6 +390,39 @@ async function main() {
     fake.factors = [{ id: "f1", factor_type: "totp", status: "verified", friendly_name: "app" }];
     await js(`document.getElementById("signout").click();`);
     await until("the sign-in form", () => visible("signin"));
+  });
+  // 10. Passkeys: add one while signed in, sign in with it, delete it, and then it no longer works.
+  await step("passkeys", async () => {
+    await s("WebAuthn.enable");
+    await s("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    const click = (id) => js(`document.getElementById(${JSON.stringify(id)}).click();`);
+    check("the sign-in page offers a passkey", await visible("passkey-signin"));
+    await signIn("right");
+    await until("My files", () => visible("files"));
+    await click("passkeys-open");
+    await until("no passkeys yet", () => visible("passkeys-empty"));
+    await click("passkey-add");
+    await until("the new passkey", () => js(`return document.querySelectorAll("#passkey-list tbody tr").length === 1;`), 10000)
+      .catch(async (e) => { throw new Error(`${e.message}: ${await text("passkeys-error")}`); });
+    check("a passkey can be added", fake.passkeys.length === 1);
+    await shot("4-passkeys");
+    await click("signout");
+    await until("the sign-in form", () => visible("signin"));
+    await shot("5-sign-in-passkey");
+    await click("passkey-signin");
+    await until("My files", () => visible("files"), 10000).catch(async (e) => { throw new Error(`${e.message}: ${await text("signin-error")}`); });
+    check("the passkey opens My files without a password", true);
+    await click("passkeys-open");
+    await until("the passkey", () => js(`return document.querySelectorAll("#passkey-list tbody tr").length === 1;`));
+    dialogs = [true];
+    await js(`document.querySelector("#passkey-list button.danger").click();`);
+    await until("no passkeys", () => visible("passkeys-empty"));
+    check("a passkey can be deleted", fake.passkeys.length === 0);
+    await click("signout");
+    await until("the sign-in form", () => visible("signin"));
+    await click("passkey-signin");
+    const err = await until("an error", async () => (await visible("signin-error")) && text("signin-error"));
+    check("a deleted passkey is refused", /not recognised/.test(err), err);
   });
   await step("no access", async () => {
     fake.allowed = false;

@@ -18,6 +18,7 @@ input:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
 button, .button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; }
 button:hover, .button:hover { border-color: var(--brand); }
 button.primary { background: var(--brand); border-color: var(--brand); color: #fff; justify-content: center; }
+button.wide-button { width: 100%; justify-content: center; margin-top: 10px; }
 button.link { border: none; background: none; color: var(--brand); padding: 4px 6px; }
 button.danger { color: var(--error); }
 button:disabled { opacity: .5; cursor: default; }
