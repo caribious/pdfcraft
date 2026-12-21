@@ -588,8 +588,13 @@ pub(crate) fn edit_text_press(
     }
     match press.owner {
         Owner::Objects { index } => {
+            // Two clicks open a selected object. In Edit text one does for a paragraph selected on its
+            // own, as Escape leaves the one it closed: any other paragraph opens on one click.
+            let lone_text = matches!(tool, QuickTool::EditText)
+                && session.objects.target_at(1).is_none()
+                && session.objects.target_at(index).is_some_and(|t| t.kind == pdfcraft_engine::ObjectKind::Text);
             if let craft::behavior::PressPhase::Release { start, pos, click: true, .. } = press.phase
-                && start.clicks >= 2
+                && (start.clicks >= 2 || lone_text)
                 && start.origin.distance(pos) <= 3.0
                 && let Some(target) = session.objects.target_at(index)
             {

@@ -3912,8 +3912,7 @@ fn opening_a_paragraph_leaves_the_page_as_it_is() {
 }
 
 /// A quick click (press and release in one frame) from an open, unchanged paragraph on another one:
-/// in no frame does the first paragraph lose its text, and no editor's frame spans it. The click
-/// closes the open paragraph; the next opens the other.
+/// in no frame does the first paragraph lose its text, and the new editor's frame never spans it.
 #[test]
 fn a_quick_click_into_another_paragraph_keeps_both_in_place() {
     let _gpu = gpu();
@@ -3973,17 +3972,15 @@ fn a_quick_click_into_another_paragraph_keeps_both_in_place() {
             }
         }
     }
-    assert!(h.state().views[0].session.line_editor.is_none(), "the click beside the open paragraph closes it");
-    click_at(&mut h, bottom.center());
-    crate::support::settle(&mut h);
-    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Bottom"), "the next click opens it");
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Bottom"), "one click goes on to it");
 }
 
 /// #2022: clicking on another text box while one is open for typing must apply the open paragraph;
-/// the typed text used to be dropped with the editor that switched away. That click closes it (on a
-/// scan nearly every spot beside a word is another word's box); the next opens the other box.
+/// the typed text used to be dropped with the editor that switched away. That one click opens the
+/// other box. A click in the blank beside a box, which its part reaches into, closes the open
+/// paragraph and opens nothing.
 #[test]
-fn clicking_another_box_applies_and_closes_the_open_paragraph() {
+fn clicking_another_box_applies_the_open_paragraph_and_opens_that_box() {
     let bytes = source_font_fixture_with_text("BT /F1 24 Tf 20 220 Td (Top) Tj ET BT /F2 24 Tf 20 120 Td (Bottom) Tj ET");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -4014,10 +4011,7 @@ fn clicking_another_box_applies_and_closes_the_open_paragraph() {
     assert_eq!(ed.text, "Top");
     h.state_mut().views[0].session.line_editor.as_mut().unwrap().text = "Top edited".into();
     h.run_steps(1);
-    // Click on the bottom box: the open paragraph is applied and closed, and nothing else opens.
-    click_at(&mut h, center(&blocks[1]));
-    assert!(h.state().views[0].session.line_editor.is_none(), "a click beside the open box closes it");
-    // The next click opens the bottom box.
+    // One click on the bottom box: the open paragraph is applied, and the bottom box opens.
     click_at(&mut h, center(&blocks[1]));
     let s = h.state();
     let doc = s.session.get(s.views[0].id).unwrap();
@@ -4029,6 +4023,19 @@ fn clicking_another_box_applies_and_closes_the_open_paragraph() {
     assert_eq!(doc.can_undo(), Some("Edit text"));
     let ed = s.views[0].session.line_editor.clone().expect("the bottom box is now open");
     assert_eq!(ed.text, "Bottom");
+    // Straight back, with nothing typed: one click too.
+    click_at(&mut h, center(&blocks[0]));
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Top edited"));
+    // Escape closes it and leaves its box selected; one click opens it again.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(h.state().views[0].session.line_editor.is_none(), "Escape closes it");
+    click_at(&mut h, center(&blocks[0]));
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Top edited"), "one click after Escape");
+    // Just left of the bottom box, in the blank its edge reaches into.
+    let beside = egui::pos2(r.left() + blocks[1].rect[0] as f32 * k - 5.0, center(&blocks[1]).y);
+    click_at(&mut h, beside);
+    assert!(h.state().views[0].session.line_editor.is_none(), "a click beside the boxes closes the open one and opens nothing");
 }
 
 // Regression test for #811: text typed into an open paragraph was not counted as unsaved work, so

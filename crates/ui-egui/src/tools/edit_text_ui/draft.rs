@@ -12,7 +12,7 @@ use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 use egui::{Color32, CornerRadius, Pos2, Rect, Response, Shape, Vec2, vec2};
 
 use super::LineEditor;
-use super::layout::{color32, editor_fill, editor_galley, editor_job, source_faces};
+use super::layout::{color32, editor_fill, editor_galley, editor_job, paragraph_faces};
 
 /// The style of the paragraph's paint: it paints the document's own colours and nothing of the theme.
 #[derive(Clone, Debug, PartialEq, ComponentStyle)]
@@ -79,7 +79,7 @@ impl<'a> ParagraphCover<'a> {
     /// The paragraph laid out for the pass: by paint, which keeps it for finish, or by finish when no paint ran.
     fn lay_out(&self, cx: &impl FacesCx, ctx: &egui::Context) -> Laid {
         let (ed, scale) = (self.ed, self.scale);
-        let faces = source_faces(cx, self.doc, ed.page);
+        let faces = paragraph_faces(cx, self.doc, ed);
         // The editor opens at the source size. Once text changes, show the real draft extent: single rows grow toward
         // the page edge, paragraphs rewrap at their source width, and the visible frame grows/shrinks vertically with
         // their rows. An OCR phrase (several stretched words on one scanned line) also grows rightwards.

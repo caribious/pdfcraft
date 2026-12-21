@@ -133,3 +133,93 @@ fn a_sans_word_stays_in_a_sans_face() {
     let plain = pdfcraft_fonts::Std14::Helvetica.text_width("HOLDEN", size);
     assert!((rect[2] - rect[0] - plain).abs() < plain * 0.1, "set close, as on the scan: {} vs {plain}", rect[2] - rect[0]);
 }
+
+/// Words of every kind of letter in the four faces of the text layer, scanned at 300 and 150 dpi:
+/// none in Helvetica reads as serif type. Nearly every regular one did (the bottoms of a d and an e
+/// passed for feet), so an edit of a plain form came back in Times. A word in Times whose feet the
+/// blur leaves unclear is set in Helvetica, as before; a good share is known.
+#[test]
+fn sans_words_have_no_serifs_and_serif_words_do() {
+    use pdfcraft_ocr::{OcrImage, ink};
+    let words = [
+        "Holder",
+        "Policy",
+        "holder",
+        "City",
+        "address",
+        "included",
+        "Bonaire",
+        "Vessel",
+        "Premium",
+        "deductible",
+        "geboren",
+        "Nederland",
+        "HOLDER",
+        "COMPANY",
+        "DIVING",
+        "TOUCAN",
+        "ALUMINIUM",
+        "Insured",
+        "vehicle",
+        "Amount",
+    ];
+    let (mut wrong_sans, mut missed_serif, mut serif_words) = (Vec::new(), Vec::new(), 0);
+    for (font, serif) in [("Helvetica", false), ("Helvetica-Bold", false), ("Times-Roman", true), ("Times-Bold", true)] {
+        for (size, dpi) in [(11.0, 300.0), (12.0, 200.0), (24.0, 150.0)] {
+            for word in words {
+                let content = format!("BT /F {size} Tf 20 20 Td ({word}) Tj ET");
+                let pdf = one_font_pdf(font, &content);
+                let page = PageRenderer::new(std::sync::Arc::new(pdf), Default::default()).render(RenderRequest {
+                    page: 0,
+                    scale: (dpi / 72.0) as f32,
+                    ..Default::default()
+                });
+                let scan = super::ocr_scan_edit::scanned_look(page.width, page.height, &page.rgba);
+                let image = OcrImage::new(page.width, page.height, scan).unwrap();
+                // The word's box, a little padded, as the detector gives it.
+                let dark = |x: u32, y: u32| image.gray(i64::from(x), i64::from(y)).is_some_and(|g| g < 140);
+                let ys: Vec<u32> = (0..page.height).filter(|&y| (0..page.width).any(|x| dark(x, y))).collect();
+                let xs: Vec<u32> = (0..page.width).filter(|&x| (0..page.height).any(|y| dark(x, y))).collect();
+                let boxed = [xs[0] as f32 - 3.0, ys[0] as f32 - 3.0, xs[xs.len() - 1] as f32 + 4.0, ys[ys.len() - 1] as f32 + 4.0];
+                let found = ink::measure(&image, boxed).unwrap_or_else(|| panic!("{word} not found"));
+                let read = ink::is_serif(&image, &found);
+                if serif {
+                    serif_words += 1;
+                }
+                if read && !serif {
+                    wrong_sans.push(format!("{word} {font} {size}@{dpi}"));
+                }
+                if !read && serif {
+                    missed_serif.push(format!("{word} {font} {size}@{dpi}"));
+                }
+            }
+        }
+    }
+    eprintln!("sans read as serif: {wrong_sans:?}\nserif missed ({} of {serif_words}): {missed_serif:?}", missed_serif.len());
+    assert!(wrong_sans.is_empty(), "sans words read as serif: {wrong_sans:?}");
+    assert!(missed_serif.len() * 10 <= serif_words * 6, "serif words missed: {} of {serif_words}: {missed_serif:?}", missed_serif.len());
+}
+
+/// One line of text in the standard font `font` on a small page.
+fn one_font_pdf(font: &str, content: &str) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 260 60] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>"),
+    ];
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for at in offsets {
+        pdf.extend(format!("{at:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    pdf
+}

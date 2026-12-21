@@ -187,9 +187,10 @@ pub fn is_bold(text: &str, ink: &Ink) -> bool {
 }
 
 /// Below this share of feet among the stroke ends [`is_serif`] finds, a word is sans serif.
-const SERIF_SHARE: f64 = 0.5;
-/// A stroke's foot is at least this much wider than the stroke above it.
-const FOOT: f64 = 1.8;
+const SERIF_SHARE: f64 = 0.6;
+/// A stroke's foot is at least this much wider than the stroke above it, and than the word's strokes:
+/// the bottom of a bowl, over the thin of its curve, is no wider than those.
+const FOOT: f64 = 1.5;
 /// A stroke end no wider than this times the stroke above it is a plain (sans) end.
 const PLAIN_END: f64 = 1.35;
 /// Spacing below this (em) is noise in the measurement, not spaced type: such a word is set as it
@@ -225,7 +226,8 @@ pub fn is_serif(image: &OcrImage, ink: &Ink) -> bool {
     let Some(g) = Grid::of(image, ink.rect) else { return false };
     let stroke = f64::from(ink.stroke.max(1.0));
     // How far above an end the stroke is measured: past a foot and the curve that joins it.
-    let up = (stroke * 2.5).round().max(2.0) as i64;
+    let ups = [2.5, 3.5, 4.5].map(|n| (stroke * n).round().max(2.0) as i64);
+    let reach = (stroke * 4.0).round() as i64;
     let (mut feet, mut plain) = (0usize, 0usize);
     for y in g.y0..g.y1 {
         for (a, b) in runs(&g, y, g.x0, g.x1) {
@@ -238,12 +240,19 @@ pub fn is_serif(image: &OcrImage, ink: &Ink) -> bool {
                 .filter_map(|d| runs(&g, y - d, a - 2, b + 3).into_iter().filter(|&(s, e)| e >= a && s <= b).map(|(s, e)| e - s + 1).max())
                 .max()
                 .unwrap_or(b - a + 1) as f64;
-            let above: Vec<(i64, i64)> = runs(&g, y - up, a, b + 1).into_iter().filter(|&(s, e)| e >= a && s <= b).collect();
-            let [(s, e)] = above[..] else { continue };
+            // The one stroke above it, at its whole width past the end's own columns: cut to them, the
+            // bar inside an e read as a stroke. A run far wider than a stroke is such a bar (an A's
+            // too, that joins its legs): the stroke is looked for above it.
+            let stroke_above = |up: i64| {
+                let mut over = runs(&g, y - up, a - reach, b + 1 + reach).into_iter().filter(|&(s, e)| e >= a && s <= b);
+                over.next().filter(|_| over.next().is_none())
+            };
+            let found = ups.iter().map_while(|&up| stroke_above(up)).find(|&(s, e)| (e - s + 1) as f64 <= stroke * 2.5);
+            let Some((s, e)) = found else { continue };
             let (stem, mid) = ((e - s + 1) as f64, (s + e) as f64 / 2.0);
             let (left, right) = (a as f64, b as f64);
             let centred = mid > left + (right - left) * 0.2 && mid < right - (right - left) * 0.2;
-            if width >= stem * FOOT && centred {
+            if width >= stem * FOOT && width >= stroke * FOOT && centred {
                 feet += 1;
             } else if width <= stem * PLAIN_END {
                 plain += 1;

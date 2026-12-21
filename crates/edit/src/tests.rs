@@ -8708,10 +8708,9 @@ fn editing_text_keeps_an_overlapping_watermark_and_covered_paragraphs() {
     assert_eq!(listed(&reopen(&ocr)), ["Goodbye world"]);
 }
 
-/// OCR words (invisible text) on one row join across a word space of the smaller of the two,
-/// when they are near one size: a large picture-letter read as a word (a logo's "D") does not
-/// take in the name beside it, even close by, while words of about one size a space apart still
-/// make one paragraph.
+/// OCR words (invisible text) on one row join across a word space, whatever sizes were read for
+/// them; a large picture-letter read as a word (a logo's "D") does not take in the name beside it,
+/// even close by.
 #[test]
 fn a_large_ocr_letter_does_not_swallow_the_word_beside_it() {
     let word = |x: f64, size: f64, text: &str| format!("BT /F1 {size} Tf 3 Tr 1 0 0 1 {x} 500 Tm ({text}) Tj ET ");
@@ -8729,6 +8728,8 @@ fn a_large_ocr_letter_does_not_swallow_the_word_beside_it() {
     // A space of 8 between words of 29, or of 31 and 29, is a word space.
     assert_eq!(texts(&[word(100.0, 29.0, "Hello"), word(181.0, 29.0, "world")].concat()), ["Hello world"]);
     assert_eq!(texts(&[word(100.0, 31.0, "Hello"), word(184.0, 29.0, "world")].concat()), ["Hello world"]);
+    // Sizes read from the boxes differ along one line: words stay one paragraph.
+    assert_eq!(texts(&[word(100.0, 29.0, "Hello"), word(181.0, 17.0, "world")].concat()), ["Hello world"]);
 }
 
 #[test]

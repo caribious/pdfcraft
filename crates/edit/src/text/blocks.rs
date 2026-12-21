@@ -333,6 +333,18 @@ impl BlockKey {
             _ => blocks.iter().position(matches),
         }
     }
+
+    /// The paragraph in `blocks` with this text on the same line, the nearest when there are several:
+    /// an edit of the words before it moved it along the line, so its box is no longer the same.
+    pub fn find_along_line(&self, blocks: &[TextBlock]) -> Option<usize> {
+        let same_line = |b: &TextBlock| (b.rect[1] - self.rect[1]).abs() <= 1.0 && (b.rect[3] - self.rect[3]).abs() <= 1.0;
+        blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.text == self.text && same_line(b))
+            .min_by(|(_, a), (_, b)| (a.rect[0] - self.rect[0]).abs().total_cmp(&(b.rect[0] - self.rect[0]).abs()))
+            .map(|(i, _)| i)
+    }
 }
 
 /// The paragraph in `blocks` whose box overlaps `rect` the most, if any overlaps it at all. An

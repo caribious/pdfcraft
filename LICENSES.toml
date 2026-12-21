@@ -16,7 +16,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "c0cd7347f4c596dc01ac7fdc4aca323b6ba97385eb399bc5dd40e460bacf247d"
+sha256 = "05dde8bd5a3316715bf1d5ba0d00868d8b20ddcb8a4587549c43cefd14b6c378"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"
@@ -49,6 +49,12 @@ sha256 = "6f090277c00af96651ce6dbcc38ff1591047a3bffef486e80b6a32e8276a8201"
 source = "assets/fonts/OFL-Inter.txt"
 destination = "assets/fonts/OFL-Inter.txt"
 sha256 = "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+
+[[document]]
+source = "assets/fonts/standard/LICENSE_FOXIT"
+licences = ["BSD-3-Clause"]
+destination = "assets/fonts/standard/LICENSE_FOXIT"
+sha256 = "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7"
 
 [[document]]
 source = "assets/fonts/OFL-JetBrainsMono.txt"

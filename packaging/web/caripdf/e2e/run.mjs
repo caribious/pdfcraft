@@ -222,6 +222,37 @@ async function main() {
     check("the edit is made", (await state()).documents[0].dirty === true);
   });
 
+  // 4b. From field to field in one click, with and without a change; the blank beside closes.
+  await step("go from field to field", async () => {
+    const holder = [(HOLDER[0] + HOLDER[2]) / 2, (HOLDER[1] + HOLDER[3]) / 2];
+    const name = [150, NAME_AT[1]]; // well inside the shorter name put there
+    await input("ui.click", await at(name)); await sleep(600);
+    const first = (await openField())?.value;
+    await input("ui.click", await at(holder));
+    const second = await until("the other field", async () => { const v = (await openField())?.value; return v && v !== first && v; }, 5000).catch(() => null);
+    check("one click goes to another field", second === "Holder", `${first} → ${second}`);
+    await input("ui.key", { key: "A", modifiers: { command: true } });
+    await input("ui.type", { text: "Owner" }); await sleep(300);
+    await shot("typing");
+    await input("ui.click", await at(name));
+    const back = await until("the first field", async () => { const v = (await openField())?.value; return v && v !== "Owner" && v; }, 5000).catch(() => null);
+    check("one click goes on after a change too", back === first, String(back));
+    await input("ui.key", { key: "Escape" }); await sleep(400);
+    await input("ui.click", await at(name)); await sleep(600);
+    check("one click opens the field again after Esc", (await openField())?.value === first);
+    await input("ui.click", await offPage());
+    await until("the field to close", async () => !(await openField()), 5000);
+    // Back to the word the next steps look for.
+    await input("ui.click", await at([(HOLDER[0] + HOLDER[2]) / 2 - 5, holder[1]])); await sleep(600);
+    check("the change was kept", (await openField())?.value === "Owner", String((await openField())?.value));
+    await input("ui.key", { key: "A", modifiers: { command: true } });
+    await input("ui.type", { text: "Holder" }); await sleep(300);
+    await input("ui.click", await offPage());
+    await until("the field to close", async () => !(await openField()), 5000);
+    await sleep(800);
+  });
+  await shot("switched");
+
   // 5. Drag "Holder" down
   await step("move a word", async () => {
     const a = await at([(HOLDER[0] + HOLDER[2]) / 2, (HOLDER[1] + HOLDER[3]) / 2]);
@@ -276,6 +307,8 @@ async function main() {
     const contoso = styles.filter((st) => /CONTOSO/.test(st.sample));
     check("new name is bold", contoso.length > 0 ? contoso.every((st) => st.bold) : !styles.some((st) => !st.bold && /CONTOSO/.test(st.sample)),
       contoso.map((st) => st.font).join(", ") || "not a sample of its own");
+    const held = styles.filter((st) => /Holder/.test(st.sample));
+    check("a sans word stays sans when edited", held.length > 0 && held.every((st) => /Helvetica/.test(st.font)), held.map((st) => st.font).join(", "));
     // Rendered at 72 dpi a unit of the scan's page is a pixel; form points × scale.
     const pam = join(OUT, "saved.pam");
     execFileSync(CLI, ["render", pdf, "--page", "1", "--dpi", "72", "--out", pam]);

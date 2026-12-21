@@ -39,6 +39,76 @@ pub(crate) fn editor_font(look: &pdfcraft_engine::AddedText, size: f32) -> FontI
     FontId::new(size, family)
 }
 
+/// The standard faces the page is drawn with when a font isn't embedded, in files the interface loads
+/// (`assets/fonts/standard`): `(file, bytes)` for a look, `None` for Courier.
+fn standard_face(look: &pdfcraft_engine::AddedText) -> Option<(&'static str, &'static [u8])> {
+    macro_rules! face {
+        ($name:literal) => {
+            Some(($name, include_bytes!(concat!("../../../../../assets/fonts/standard/", $name, ".otf")).as_slice()))
+        };
+    }
+    match (look.family, look.bold, look.italic) {
+        (pdfcraft_engine::FontFamily::Helvetica, false, false) => face!("Sans"),
+        (pdfcraft_engine::FontFamily::Helvetica, true, false) => face!("SansBold"),
+        (pdfcraft_engine::FontFamily::Helvetica, false, true) => face!("SansItalic"),
+        (pdfcraft_engine::FontFamily::Helvetica, true, true) => face!("SansBoldItalic"),
+        (pdfcraft_engine::FontFamily::Times, false, false) => face!("Serif"),
+        (pdfcraft_engine::FontFamily::Times, true, false) => face!("SerifBold"),
+        (pdfcraft_engine::FontFamily::Times, false, true) => face!("SerifItalic"),
+        (pdfcraft_engine::FontFamily::Times, true, true) => face!("SerifBoldItalic"),
+        _ => None,
+    }
+}
+
+/// The key of a [`standard_face`] among the paragraph's faces: no font resource is named so.
+fn standard_key(name: &str) -> String {
+    format!("\u{0}standard:{name}")
+}
+
+/// How the draft shows the source run `line`, set at `base` points: the look its font name gives, with
+/// what the format panel has changed since.
+fn run_look(ed: &LineEditor, line: &pdfcraft_engine::TextLine, base: f64) -> pdfcraft_engine::AddedText {
+    let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
+    look.size = base;
+    if ed.look.family != ed.look0.family || ed.family_chosen {
+        look.family = ed.look.family;
+    }
+    if ed.look.bold != ed.look0.bold {
+        look.bold = ed.look.bold;
+    }
+    if ed.look.italic != ed.look0.italic {
+        look.italic = ed.look.italic;
+    }
+    if ed.look.color != ed.look0.color {
+        look.color = ed.look.color;
+    }
+    if ed.look.size != ed.look0.size {
+        look.size = ed.look.size;
+    }
+    look
+}
+
+/// [`source_faces`] of the open paragraph's page, and the standard faces of its runs whose font isn't
+/// embedded: the page, and the edit once applied, draws those in the same face, so the text doesn't
+/// change its look when the paragraph closes.
+pub(super) fn paragraph_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, ed: &LineEditor) -> BTreeMap<String, FontRef> {
+    let mut faces = source_faces(cx, doc, ed.page);
+    let Some((block, lines)) = &ed.source else { return faces };
+    for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
+        let look = run_look(ed, line, line.size);
+        let Some((name, bytes)) = standard_face(&look) else { continue };
+        let key = standard_key(name);
+        if faces.contains_key(&key) {
+            continue;
+        }
+        let state = cx.document_face(&format!("pdf-standard-{name}"), || move || Some(FaceBytes::new(Arc::from(bytes), 0)));
+        if let FaceState::Ready(face) = state {
+            faces.insert(key, face);
+        }
+    }
+    faces
+}
+
 pub(super) fn color32(color: [f64; 3]) -> Color32 {
     Color32::from_rgb(
         (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -189,27 +259,12 @@ pub(super) fn editor_job(
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
             let base = phrase.unwrap_or(line.size);
-            let mut look = source_look(&line.base_font, base, line.color, line.bold, line.italic);
-            look.size = base;
-            if ed.look.family != ed.look0.family || ed.family_chosen {
-                look.family = ed.look.family;
-            }
-            if ed.look.bold != ed.look0.bold {
-                look.bold = ed.look.bold;
-            }
-            if ed.look.italic != ed.look0.italic {
-                look.italic = ed.look.italic;
-            }
-            if ed.look.color != ed.look0.color {
-                look.color = ed.look.color;
-            }
-            if ed.look.size != ed.look0.size {
-                look.size = ed.look.size;
-            }
+            let look = run_look(ed, line, base);
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
+            let standard = || standard_face(&look).and_then(|(name, _)| faces.get(&standard_key(name)));
+            let source_face = faces.get(&line.font).filter(|_| original_face).or_else(standard);
             let embedded = source_face.is_some();
             if let Some(face) = source_face {
                 font.family = face.family();

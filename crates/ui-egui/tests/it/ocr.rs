@@ -554,7 +554,15 @@ fn an_ocr_word_still_moves_after_another_was_edited() {
                 source: "ocrs".into(),
                 look: Default::default(),
             };
-            app.session.apply(id, Edit::AddOcrText { page: 0, words: vec![word("Holder", 72.0, 60.0, false), word("NORTHWIND", 250.0, 110.0, true), word("TRADING", 370.0, 90.0, true)] }).unwrap();
+            app.session
+                .apply(
+                    id,
+                    Edit::AddOcrText {
+                        page: 0,
+                        words: vec![word("Holder", 72.0, 60.0, false), word("NORTHWIND", 250.0, 110.0, true), word("TRADING", 370.0, 90.0, true)],
+                    },
+                )
+                .unwrap();
             app.set_option(&egui::Context::default(), "zoom", "30").unwrap();
             assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
             app
@@ -572,7 +580,8 @@ fn an_ocr_word_still_moves_after_another_was_edited() {
         (r, r.width() / d.info.pages[0].width, d.info.pages[0].height)
     };
     // The middle of a word's box, on screen.
-    let at = |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
+    let at =
+        |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
     let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
         h.hover_at(p);
         h.run_steps(2);
@@ -640,7 +649,8 @@ fn a_recognized_word_still_moves_after_another_was_edited() {
         let r = app.views[0].page_screen_rect(0).unwrap();
         (r, r.width() / d.info.pages[0].width, d.info.pages[0].height)
     };
-    let at = |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
+    let at =
+        |b: &pdfcraft_engine::TextBlock| r.min + egui::vec2(((b.rect[0] + b.rect[2]) / 2.0) as f32, ph - ((b.rect[1] + b.rect[3]) / 2.0) as f32) * k;
     let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
         h.hover_at(p);
         h.run_steps(2);

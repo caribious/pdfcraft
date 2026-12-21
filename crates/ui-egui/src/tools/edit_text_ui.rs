@@ -924,7 +924,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     }
     let PressPhase::Release { start, pos, click, .. } = &press.phase else { return None };
     if *click {
-        return open_by_click(session, doc, page, block, geo);
+        return open_by_click(session, doc, page, block, Some(*pos), geo);
     }
     if !movable(session, page) {
         return None;
@@ -949,8 +949,15 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     })
 }
 
-/// A click on paragraph `block` of `page`.
-fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>) -> Option<Edit> {
+/// A click on paragraph `block` of `page`, at `at` on screen (`None`: on its frame).
+fn open_by_click(
+    session: &mut PageSession,
+    doc: &pdfcraft_engine::Document,
+    page: usize,
+    block: usize,
+    at: Option<Pos2>,
+    geo: PageGeometry<'_>,
+) -> Option<Edit> {
     session.image_selection = None;
     // Text being typed is finished first; text that can't be drawn stays where it is being typed (#125).
     let mut finished = None;
@@ -961,18 +968,30 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         finished = session.content.finish_draft(doc.added());
         session.content.selected = None;
     }
-    // A click on another paragraph while one is open is a click away: it applies the open one (its
-    // typed text is not dropped, #2022) and closes it, and opens nothing. On a scanned page nearly
-    // every spot beside a word is another word's box, so opening that one made the editor impossible
-    // to leave by clicking beside it. The next click opens the other paragraph. A click on the open
-    // box's own frame keeps it open.
+    // A click on another paragraph while one is open applies the open one (its typed text is not
+    // dropped, #2022) and goes on to the other, in one click. Only a click on that paragraph's own box
+    // does: its part reaches further, into the blank round it, and a click there is a click away, which
+    // closes the open paragraph and opens nothing. A click on the open box's own frame keeps it open.
     if let Some(open) = session.line_editor.as_ref() {
         if open.page == page && open.block == block {
             if open.has_changes() {
                 return finished;
             }
         } else {
-            return take_paragraph_edit(session).or(finished);
+            let blocks = page_blocks(session, doc, page);
+            let on_box = blocks
+                .get(block)
+                .zip(session.page_xform(page, geo))
+                .is_some_and(|(l, xf)| doc.info.pages.get(page).is_some() && at.is_none_or(|at| paragraph_box(&xf, &doc.info, page, l).contains(at)));
+            let applied = take_paragraph_edit(session);
+            if !on_box {
+                return applied.or(finished);
+            }
+            if applied.is_some() {
+                // The clicked box opens next frame, from the document with that edit applied.
+                session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
+                return applied;
+            }
         }
     }
     open_editor(session, doc, page, block, geo);
@@ -1083,7 +1102,7 @@ pub(crate) fn paragraph_controls(
         let mut clicked = None;
         edit = edit.or_else(|| width_frame(ui, body, session, doc, page, framed, geo, &mut clicked));
         if adding_text && let Some(block) = clicked {
-            edit = edit.or_else(|| open_by_click(session, doc, page, block, geo));
+            edit = edit.or_else(|| open_by_click(session, doc, page, block, None, geo));
         }
     }
     edit.or_else(|| editor_session(ui, body, session, doc, geo))
@@ -1113,8 +1132,9 @@ fn open_waiting(
         && open_page == page
     {
         // The edit may have regrouped the page: open the paragraph that was clicked, wherever it
-        // is now, and none if it was merged into another (#2516).
-        match key.find(blocks, 0) {
+        // is now, and none if it was merged into another (#2516). On a scan the words after an edited
+        // one close up to it, so the paragraph may have moved along its line.
+        match key.find(blocks, 0).or_else(|| key.find_along_line(blocks)) {
             Some(block) => open_editor(session, doc, page, block, geo),
             None => session.pending_text_open = None,
         }

@@ -864,7 +864,11 @@ mod tests {
     #[test]
     fn a_word_read_twice_over_is_joined() {
         let w = |t: &str, r: [f32; 4]| Word::new(t, r, "ocrs");
-        let joined = join_overlapping_words(vec![w("TOUCAN", [182.0, 375.0, 334.0, 395.0]), w("IVING", [383.0, 354.0, 501.0, 403.0]), w("DIVI", [362.0, 376.0, 443.0, 395.0])]);
+        let joined = join_overlapping_words(vec![
+            w("TOUCAN", [182.0, 375.0, 334.0, 395.0]),
+            w("IVING", [383.0, 354.0, 501.0, 403.0]),
+            w("DIVI", [362.0, 376.0, 443.0, 395.0]),
+        ]);
         let texts: Vec<&str> = joined.iter().map(|w| w.text.as_str()).collect();
         assert_eq!(texts, ["TOUCAN", "DIVING"]);
         assert_eq!(joined[1].rect, [362.0, 376.0, 501.0, 395.0]);
