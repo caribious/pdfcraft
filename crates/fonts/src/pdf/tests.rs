@@ -2372,3 +2372,37 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+/// An AFP print driver's bitmap font names the whole code page in `/Differences` and gives every
+/// code a width, but keeps a glyph description only for the characters its pages use. A code with
+/// no description draws nothing (ISO 32000-2 §9.6.4), so new text can't use it: "B" typed in this
+/// font left a gap where the letter should be.
+#[test]
+fn a_type3_font_encodes_only_the_codes_it_has_a_description_for() {
+    let mut doc = Document::new_empty();
+    let glyph = "20 0 0 0 20 24 d1\nq 20 0 0 24 0 0 cm BI /W 1 /H 1 /IM true ID \x00 EI Q";
+    let mut charprocs = Dict::new();
+    for name in ["A", "C"] {
+        let proc = doc.add(Object::Stream(Stream::flate(Dict::new(), glyph.as_bytes())));
+        charprocs.set(name.as_bytes().to_vec(), Object::Ref(proc));
+    }
+    let mut encoding = Dict::new();
+    encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(65), Object::name("A"), Object::name("B"), Object::name("C")]));
+    let f = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("Type3")),
+            ("FontMatrix", Object::Array([1.0, 0.0, 0.0, 1.0, 0.0, 0.0].iter().map(|&v| Object::Real(v)).collect())),
+            ("FontBBox", Object::Array([0, 0, 20, 24].iter().map(|&v| Object::Int(v)).collect())),
+            ("FirstChar", Object::Int(65)),
+            ("LastChar", Object::Int(67)),
+            ("Widths", Object::Array(vec![Object::Int(20), Object::Int(20), Object::Int(20)])),
+            ("Encoding", Object::Dict(encoding)),
+            ("CharProcs", Object::Dict(charprocs)),
+        ],
+    );
+    let m = Metrics::from_dict(&doc, &f);
+    assert_eq!(m.encode("AC").as_deref(), Some(&[65, 67][..]), "the glyphs the font describes still encode");
+    assert_eq!(m.encode("B"), None, "a code with a width but no glyph description draws nothing");
+    assert_eq!(m.encode("ABC"), None);
+}

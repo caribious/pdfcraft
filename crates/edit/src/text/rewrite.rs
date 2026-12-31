@@ -285,6 +285,23 @@ pub(crate) fn coincident_ops(lines: &[TextLine], targets: &[&TextLine]) -> std::
     drop
 }
 
+/// Whether `line` is the same visible text as `target`, drawn at the same spot: a second strike
+/// for fake bold, or a white copy a print driver puts under the black one. Text hidden with
+/// `3 Tr` (an OCR layer) is not a copy of text that shows.
+pub(crate) fn drawn_again(line: &TextLine, target: &TextLine) -> bool {
+    let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
+    (line.origin.state.render_mode == 3) == (target.origin.state.render_mode == 3)
+        && !line.text.trim().is_empty()
+        && line.text.trim() == target.text.trim()
+        && overlaps_half(line.rect, target.rect, area)
+        && on_same_baseline(line, target)
+}
+
+/// Where in the content `line` is drawn: a later operator paints over an earlier one.
+pub(crate) fn drawn_at(line: &TextLine) -> usize {
+    line.ops.iter().copied().max().unwrap_or(0)
+}
+
 fn overlaps_half(a: [f64; 4], b: [f64; 4], area: impl Fn([f64; 4]) -> f64) -> bool {
     let ix = (b[2].min(a[2]) - b[0].max(a[0])).max(0.0);
     let iy = (b[3].min(a[3]) - b[1].max(a[1])).max(0.0);
@@ -1171,6 +1188,10 @@ pub(crate) fn rewrite_block_from(
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
+    // A stand-in for a bitmap Type 3 font is set at the size that font looks, not at its `Tf`
+    // operand ([`Metrics::type3_em`]): Helvetica at `0.24 Tf` is a quarter of a point high.
+    let stand_in = source.metrics.as_ref().filter(|_| !reuse && style.size.is_none() && !needs_type3(&flat)).and_then(Metrics::type3_em);
+    let (size, old_size) = stand_in.map_or((size, old_size), |em| (size * em, old_size * em));
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let hebrew = flat.chars().any(crate::bidi::is_hebrew);

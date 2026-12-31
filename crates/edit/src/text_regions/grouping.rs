@@ -146,7 +146,28 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
 }
 
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
-    group_layout(lines, true)
+    let mut blocks = group_layout(lines, true);
+    let covered: Vec<bool> = blocks.iter().map(|block| blocks.iter().any(|top| drawn_under(lines, block, top))).collect();
+    let mut covered = covered.into_iter();
+    blocks.retain(|_| !covered.next().unwrap_or(false));
+    blocks
+}
+
+/// Whether every line of `block` is drawn again by `top` in another ink, later in the content:
+/// the same text at the same spot, as an AFP print driver puts a white copy under the black one.
+/// Only the copy on top is a paragraph to edit; a rewrite of it removes the copies
+/// underneath ([`coincident_ops`](super::coincident_ops)), and its paint is the one that shows.
+fn drawn_under(lines: &[TextLine], block: &TextBlock, top: &TextBlock) -> bool {
+    let of = |b: &TextBlock| b.lines.iter().filter_map(|i| lines.get(*i)).collect::<Vec<_>>();
+    let (under, over) = (of(block), of(top));
+    let last = |ls: &[&TextLine]| ls.iter().map(|l| crate::text::drawn_at(l)).max();
+    !under.is_empty()
+        && block.lines != top.lines
+        // Copies in the same ink look alike whichever is edited, and stay apart: two pastes at one
+        // spot are two objects to select. A copy in another ink would be typed in ink that doesn't show.
+        && block.color != top.color
+        && last(&over) > last(&under)
+        && under.iter().all(|line| over.iter().any(|t| crate::text::drawn_again(line, t)))
 }
 
 /// Exporters currently represent a block with one style. Keep their style boundaries until

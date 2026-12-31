@@ -457,6 +457,41 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
     None
 }
 
+/// The codes of a Type 3 font that draw something: those whose `/Differences` name has a glyph
+/// description in `/CharProcs` (ISO 32000-2 §9.6.4), and the codes that read as white space, which
+/// need none. A print driver's bitmap font names its whole code page and gives every code a width
+/// but describes only the characters its pages use; text typed with another code leaves a gap.
+/// `None` when the font has no `/Differences` or no `/CharProcs` to ask.
+fn type3_codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>) -> Option<[u64; 4]> {
+    let procs = dict(doc, font.get(b"CharProcs"))?;
+    let differences = dict(doc, font.get(b"Encoding"))?.get(b"Differences").map(|d| doc.resolve(d))?;
+    let mut bits = [0u64; 4];
+    let mut set = |code: u32| {
+        if let Some(word) = bits.get_mut(code as usize / 64) {
+            *word |= 1u64 << (code % 64);
+        }
+    };
+    let mut code: Option<u32> = None;
+    for entry in differences.as_array()? {
+        match &*doc.resolve(entry) {
+            Object::Int(n) => code = u32::try_from(*n).ok(),
+            other => {
+                let Some(at) = code else { continue };
+                if other.as_name().is_some_and(|name| procs.get(name).is_some()) {
+                    set(at);
+                }
+                code = at.checked_add(1);
+            }
+        }
+    }
+    for (&at, text) in encoding {
+        if !text.is_empty() && text.chars().all(char::is_whitespace) {
+            set(at);
+        }
+    }
+    Some(bits)
+}
+
 /// Add or replace an editor-only cmap with a bounded Unicode format-12 table.
 /// Checked ranges prevent damaged sfnt offsets from indexing outside the source program.
 fn append_editor_cmap(bytes: &mut Vec<u8>, mappings: &std::collections::BTreeMap<u32, u32>) -> Option<()> {
@@ -1158,6 +1193,10 @@ impl Metrics {
         if !m.composite && m.subset && !m.glyphless {
             m.glyph_codes = codes_with_glyphs(doc, font, &m.unicode.encoding, &mut reads);
         }
+        // A Type 3 font has no program: its glyph descriptions say which codes draw something.
+        if !m.composite && !m.glyphless && font.name(b"Subtype") == Some(b"Type3") {
+            m.glyph_codes = type3_codes_with_glyphs(doc, font, &m.unicode.encoding).or(m.glyph_codes);
+        }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
         for (&code, text) in m.unicode.explicit.iter().map(|(c, (_, t))| (c, t)).chain(m.unicode.encoding.iter()) {
@@ -1409,6 +1448,17 @@ impl Metrics {
     /// state: it may be wrong, so it can't prove what was shown.
     pub fn text_is_guess(&self, code: u32) -> bool {
         self.unicode.guessed.contains(&code) && !self.unicode.may_be_explicit(code) && self.unicode.covering(code).is_none()
+    }
+
+    /// How large an ordinary font looks as large as this Type 3 font, per unit of its size; `None`
+    /// for other fonts and for a Type 3 font whose size already reads as points. A print driver's
+    /// bitmap font draws in device pixels through an identity `/FontMatrix` and is shown at
+    /// `0.24 Tf` (72 ÷ 300 dpi): its capitals are 30 units high, so text that stands in for it in
+    /// Helvetica is set at 0.24 × 30 ÷ 0.72 = 10 points, not at 0.24. The capitals and digits of a
+    /// text face reach about 0.72 of its size.
+    pub fn type3_em(&self) -> Option<f64> {
+        let em = self.ascent / 0.72;
+        (self.type3 && em.is_finite() && em > 0.0 && !(0.75..=1.33).contains(&em)).then_some(em)
     }
 
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).

@@ -8582,6 +8582,67 @@ fn a_line_drawn_twice_is_replaced_everywhere() {
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Hello there", "world"]);
 }
 
+/// A print driver's bitmap font draws in device pixels (an identity `/FontMatrix`, shown at
+/// `0.24 Tf`) and keeps a glyph only for the characters its pages use. A paragraph retyped with a
+/// character it lacks is set in Helvetica at the size the bitmap font looks: at `0.24 Tf` the new
+/// text was a quarter of a point high, and the paragraph seemed to have been deleted.
+#[test]
+fn text_standing_in_for_a_bitmap_type3_font_is_as_large_as_that_font_looks() {
+    let mut doc = text_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET");
+    // `A` is 30 units high: 7.2 points at 0.24 Tf, the capitals of 10-point type.
+    let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"28 0 0 0 28 30 d1 0 0 28 30 re f".to_vec())));
+    let font = doc.add(
+        pdfcraft_cos::parse_indirect(
+            format!(
+                "1 0 obj << /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 28 30] /FirstChar 65 /LastChar 66 /Widths [28 28] /Encoding << /Differences [65 /A /B] >> /CharProcs << /A {} 0 R >> >> endobj",
+                glyph.num
+            )
+            .as_bytes(),
+            0,
+            &|_| None,
+        )
+        .unwrap()
+        .1,
+    );
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(p, |d| {
+        d.set(
+            b"Resources".to_vec(),
+            Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"T3".to_vec(), Object::Ref(font))])))])),
+        )
+    })
+    .unwrap();
+    let before = text::text_lines(&doc, 0).unwrap()[0].rect;
+    assert!(((before[3] - before[1]) - 7.2).abs() < 0.01, "{before:?}");
+    // `B` has a width and a name but no glyph description: the font can't show it.
+    text::replace_block(&mut doc, 0, 0, "AB").unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["AB"]);
+    assert!((lines[0].size - 10.0).abs() < 0.01, "set at the 10 points the bitmap font looks, not at 0.24: {}", lines[0].size);
+    assert!((lines[0].rect[0] - 72.0).abs() < 0.01, "where the paragraph was: {:?}", lines[0].rect);
+}
+
+/// A bank statement from an AFP print driver draws each amount twice: a white copy, then the
+/// black one on top. Only the copy on top is a paragraph to click, so the text typed over it is
+/// drawn in the ink the reader sees, not white on white.
+#[test]
+fn a_copy_drawn_under_the_same_text_is_not_a_paragraph_of_its_own() {
+    let src = "BT 1 1 1 rg /F1 12 Tf 72 700 Td (Total) Tj ET BT 0 g /F1 12 Tf 72.3 700 Td (Total) Tj ET";
+    let mut doc = text_page(src);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1, "the copy underneath is not listed");
+    assert_eq!(blocks[0].color, [0.0, 0.0, 0.0], "the paragraph is the copy on top");
+    text::replace_block(&mut doc, 0, 0, "Sum").unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Sum"], "both copies are replaced by one line");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].color, [0.0, 0.0, 0.0], "in the ink that showed");
+    // Different text at the same spot is two paragraphs still, and so is the same text elsewhere.
+    let doc = text_page("BT /F1 12 Tf 72 700 Td (Total) Tj ET BT /F1 12 Tf 72 700 Td (Other) Tj ET BT /F1 12 Tf 72 600 Td (Total) Tj ET");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 3);
+}
+
 #[test]
 fn replacing_a_line_keeps_a_distinct_nearby_line() {
     // 12 pt lines 6 pt apart: the glyph boxes overlap by more than half the smaller box,
