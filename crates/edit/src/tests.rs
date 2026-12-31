@@ -8614,6 +8614,10 @@ fn text_standing_in_for_a_bitmap_type3_font_is_as_large_as_that_font_looks() {
     .unwrap();
     let before = text::text_lines(&doc, 0).unwrap()[0].rect;
     assert!(((before[3] - before[1]) - 7.2).abs() < 0.01, "{before:?}");
+    // The line and its paragraph say the 10 points they look: the editor shows and types at this size.
+    assert!((text::text_blocks(&doc, 0).unwrap()[0].shown_size() - 10.0).abs() < 0.01);
+    let looks = text::text_lines(&doc, 0).unwrap()[0].shown_size();
+    assert!((looks - 10.0).abs() < 0.01, "{looks}");
     // `B` has a width and a name but no glyph description: the font can't show it.
     text::replace_block(&mut doc, 0, 0, "AB").unwrap();
     let doc = reopen(&doc);

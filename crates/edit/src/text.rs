@@ -92,6 +92,8 @@ pub struct TextLine {
     pub font: String,
     pub base_font: String,
     pub size: f64,
+    /// What `size` is multiplied by to get the points the text looks ([`TextLine::shown_size`]).
+    pub(crate) em: f64,
     pub bold: bool,
     pub italic: bool,
     /// Italic from the font's name or italic angle, not the descriptor's flag alone
@@ -157,6 +159,13 @@ pub struct TextLine {
 }
 
 impl TextLine {
+    /// The size in points as the reader sees it. `size` is the operand of `Tf` scaled by the text
+    /// matrix; a bitmap Type 3 font is drawn in device pixels and shown at `0.24 Tf`, which looks
+    /// 10 points. A size the editor shows or asks for is this one.
+    pub fn shown_size(&self) -> f64 {
+        self.size * self.em
+    }
+
     /// Refuses editing a line whose font's writing mode couldn't be read (§9.7.4.3).
     fn ensure_editable(&self) -> Result<(), EditError> {
         self.unreadable_mode.as_ref().map_or(Ok(()), |why| Err(EditError::Invalid(why.clone())))
@@ -248,6 +257,7 @@ mod tests {
             rect,
             base_font: String::new(),
             size: 12.0,
+            em: 1.0,
             bold: false,
             italic: false,
             color: [0.0; 3],

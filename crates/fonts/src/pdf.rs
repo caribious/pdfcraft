@@ -1458,7 +1458,10 @@ impl Metrics {
     /// text face reach about 0.72 of its size.
     pub fn type3_em(&self) -> Option<f64> {
         let em = self.ascent / 0.72;
-        (self.type3 && em.is_finite() && em > 0.0 && !(0.75..=1.33).contains(&em)).then_some(em)
+        // An ordinary Type 3 font (a 1000-unit em behind a 0.001 matrix) lands near 1 whatever its
+        // box: a generous `/FontBBox` reads 1.4, a font of small glyphs 0.7. Only a scale far from
+        // that is a font drawn in other units.
+        (self.type3 && em.is_finite() && em > 0.0 && !(0.5..=2.0).contains(&em)).then_some(em)
     }
 
     /// Whether the font has a glyph for `code` (subset fonts lack the glyphs they don't use).

@@ -12,6 +12,8 @@ pub struct TextBlock {
     pub rect: [f64; 4],
     pub base_font: String,
     pub size: f64,
+    /// What `size` is multiplied by to get the points the text looks ([`TextBlock::shown_size`]).
+    pub em: f64,
     pub bold: bool,
     pub italic: bool,
     /// The text fill colour as RGB, used by the visual editor and preserved when no colour
@@ -41,6 +43,12 @@ pub struct TextBlock {
 }
 
 impl TextBlock {
+    /// The size in points as the reader sees it ([`TextLine::shown_size`]): what the editor shows
+    /// and types at.
+    pub fn shown_size(&self) -> f64 {
+        self.size * self.em
+    }
+
     /// The one size a rewrite and the editor set an OCR phrase in, in place of each word's own
     /// (#3313): the block's size, which for invisible text is its words' median. `None` for
     /// visible text, whose runs keep their sizes.

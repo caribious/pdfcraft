@@ -27,7 +27,7 @@ pub(super) fn source_look(base_font: &str, size: f64, color: [f64; 3], detected_
 }
 
 pub(super) fn look_of(b: &pdfcraft_engine::TextBlock) -> pdfcraft_engine::AddedText {
-    source_look(&b.base_font, b.size, b.color, b.bold, b.italic)
+    source_look(&b.base_font, b.shown_size(), b.color, b.bold, b.italic)
 }
 
 pub(crate) fn editor_font(look: &pdfcraft_engine::AddedText, size: f32) -> FontId {
@@ -95,7 +95,7 @@ pub(super) fn paragraph_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document
     let mut faces = source_faces(cx, doc, ed.page);
     let Some((block, lines)) = &ed.source else { return faces };
     for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
-        let look = run_look(ed, line, line.size);
+        let look = run_look(ed, line, line.shown_size());
         let Some((name, bytes)) = standard_face(&look) else { continue };
         let key = standard_key(name);
         if faces.contains_key(&key) {
@@ -258,7 +258,7 @@ pub(super) fn editor_job(
         let phrase = block.phrase_size();
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
-            let base = phrase.unwrap_or(line.size);
+            let base = phrase.unwrap_or(line.shown_size());
             let look = run_look(ed, line, base);
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =

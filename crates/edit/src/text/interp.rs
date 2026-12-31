@@ -533,6 +533,9 @@ pub(super) struct Shown {
     pub(super) base_font: String,
     pub(super) face: Option<String>,
     pub(super) size: f64,
+    /// What `size` is multiplied by to get the points the text looks: 1, or the em of a bitmap
+    /// Type 3 font ([`Metrics::type3_em`]).
+    pub(super) em: f64,
     pub(super) bold: bool,
     pub(super) italic: bool,
     pub(super) slanted: bool,
@@ -1073,6 +1076,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         base_font: m.base_font.clone(),
         face: ts.face.clone(),
         size: if size_user > 0.0 { size_user } else { ts.size },
+        em: m.type3_em().unwrap_or(1.0),
         bold: m.bold,
         italic: m.italic,
         slanted: m.slanted,

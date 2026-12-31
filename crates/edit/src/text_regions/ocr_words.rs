@@ -134,6 +134,7 @@ fn stretch(phrase: &TextBlock, lines: &[TextLine], indices: &[usize]) -> Result<
         rect,
         base_font: first.base_font.clone(),
         size: phrase.size,
+        em: 1.0,
         bold: first.bold,
         italic: first.italic,
         color: first.color,

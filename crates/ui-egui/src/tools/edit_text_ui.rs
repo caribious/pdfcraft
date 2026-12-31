@@ -695,8 +695,8 @@ impl LineEditor {
             tl!("Mixed").to_string()
         };
 
-        let first_size = (first.size * 10.0).round() / 10.0;
-        let same_size = matching_lines.iter().skip(1).all(|l| ((l.size * 10.0).round() / 10.0 - first_size).abs() < 0.05);
+        let first_size = (first.shown_size() * 10.0).round() / 10.0;
+        let same_size = matching_lines.iter().skip(1).all(|l| ((l.shown_size() * 10.0).round() / 10.0 - first_size).abs() < 0.05);
         let size = if same_size { Some(first_size) } else { None };
 
         let first_look = look_of_line(first);
@@ -764,7 +764,7 @@ pub struct SelectionFormatting {
 }
 
 fn look_of_line(l: &pdfcraft_engine::TextLine) -> pdfcraft_engine::AddedText {
-    source_look(&l.base_font, l.size, l.color, l.bold, l.italic)
+    source_look(&l.base_font, l.shown_size(), l.color, l.bold, l.italic)
 }
 
 /// How far a closed paragraph's edge grabs either side of its line (screen pixels), along its whole
@@ -1039,7 +1039,7 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
         source: Some((l.clone(), source_lines)),
         overflow: false,
         max_width,
-        size: (l.size as f32 * scale).clamp(8.0, 72.0),
+        size: (l.shown_size() as f32 * scale).clamp(8.0, 72.0),
         focus: true,
         look: look.clone(),
         look0: look,

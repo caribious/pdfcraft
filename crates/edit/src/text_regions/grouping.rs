@@ -472,6 +472,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 rect,
                 base_font: first.base_font.clone(),
                 size: first.size,
+                em: first.em,
                 bold: first.bold,
                 italic: first.italic,
                 color: first.color,
