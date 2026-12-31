@@ -852,7 +852,12 @@ fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &B
     }
     let (dx, dy) = axes.apply(dx, dy);
     let natural = if block.invisible || block.rows.len() == 1 {
-        (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        let own = block.rect[2] - block.rect[0];
+        let to_margin = crop[2] - 36.0 - (block.rect[0] + dx);
+        // A row that already runs into the margin (a statement's right-hand column) has the rest
+        // of the page to grow in: wrapped at its own width, a word made bold, a hair wider,
+        // dropped the row's last word to a new line.
+        if own > to_margin { own.max(crop[2] - (block.rect[0] + dx)) } else { to_margin }
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -1180,8 +1185,16 @@ fn apply_range_styles<'a>(
                 } else if face.is_some() {
                     synthesized.insert(line.font.clone(), line.base_font.clone());
                 }
-                if let Some(size) = range.size {
-                    line.size = size;
+                // A size is in points as they look ([`TextLine::shown_size`]). A range that leaves a
+                // bitmap Type 3 font for another face is set at the size the line looked, not at
+                // the bitmap font's `Tf` operand (`0.24`, a quarter of a point in Helvetica); one
+                // that stays in it takes a size asked for over the font's own scale.
+                let leaves_font = face.is_some() || range.resource.is_some();
+                match (range.size, leaves_font) {
+                    (Some(size), true) => (line.size, line.em) = (size, 1.0),
+                    (Some(size), false) => line.size = size / line.em,
+                    (None, true) => (line.size, line.em) = (line.size * line.em, 1.0),
+                    (None, false) => {}
                 }
                 if let Some(color) = range.color {
                     line.color = color;
@@ -1749,7 +1762,7 @@ impl<'a> RowSpacing<'a> {
             // Half the size, for a paragraph the page did not have (see `set`).
             None => (style.size.unwrap_or(first.size) / 2.0, false),
         };
-        let row_step = source_row_step(block, lines, first.size * 1.5);
+        let row_step = source_row_step(block, lines, first.shown_size() * 1.5);
         let sources = row_sources(block, draft, row_ranges, &explicit);
         Ok(Self {
             block,
@@ -2485,7 +2498,8 @@ pub(crate) fn rewrite_styled_block(
             Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
         })
         .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5);
+        // A single row has no leading of its own: a line of the size it looks.
+        .unwrap_or(first.shown_size() * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.

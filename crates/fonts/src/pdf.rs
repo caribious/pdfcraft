@@ -1096,6 +1096,26 @@ fn be(b: &[u8]) -> u32 {
     b.iter().fold(0u32, |a, x| (a << 8) | u32::from(*x))
 }
 
+/// The weight and slant in the AFP coded font name of a Sonoran face, as a print driver carries it
+/// into the PDF (`C0A07500_21`): `C0`, the family (`A` sans serif, `T` serif), the slant (`0`
+/// upright, `1` italic), the weight (`5` medium, `7` bold), `5`, then two characters of size.
+/// `None` for any other name. `C0A055…` is the roman medium, `C0A075…` its bold, `C0T175…` the
+/// serif bold italic.
+fn afp_style(name: &[u8]) -> Option<(bool, bool)> {
+    let [b'C', b'0', b'A' | b'T', slant, weight, b'5', _, _, ..] = name else { return None };
+    let italic = match slant {
+        b'0' => false,
+        b'1' => true,
+        _ => return None,
+    };
+    let bold = match weight {
+        b'5' => false,
+        b'7' => true,
+        _ => return None,
+    };
+    Some((bold, italic))
+}
+
 fn style_from_name(name: &str) -> (bool, bool) {
     let name = name.to_ascii_lowercase();
     let name = name.split_once('+').map_or(name.as_str(), |(_, n)| n);
@@ -1254,6 +1274,11 @@ impl Metrics {
         let base = base_font_name(doc, font);
         m.subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
         let (bold, italic) = style_from_name(&base);
+        // A print driver's bitmap font has no base font name: its AFP coded font name says.
+        let (bold, italic) = match font.name(b"Name").filter(|_| base.is_empty() && font.name(b"Subtype") == Some(b"Type3")) {
+            Some(name) => afp_style(name).unwrap_or((bold, italic)),
+            None => (bold, italic),
+        };
         m.bold |= bold;
         m.italic |= italic;
         m.slanted |= italic;

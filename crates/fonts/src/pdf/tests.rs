@@ -2448,6 +2448,29 @@ fn a_type3_font_encodes_only_the_codes_it_has_a_description_for() {
     assert_eq!(m.encode("ABC"), None);
 }
 
+/// An AFP print driver's bitmap fonts have no descriptor and no `/BaseFont`; their weight and
+/// slant are in the coded font name (`C0` + family + slant digit + weight digit…): `C0A07500` is
+/// the bold of `C0A05500`, `C0T17500` a bold italic.
+#[test]
+fn an_afp_coded_font_name_gives_a_type3_font_its_weight_and_slant() {
+    let style = |name: &str, subtype: &str| {
+        let mut doc = Document::new_empty();
+        let f = font(&mut doc, vec![("Subtype", Object::name(subtype)), ("Name", Object::name(name))]);
+        let m = Metrics::from_dict(&doc, &f);
+        (m.bold, m.italic)
+    };
+    assert_eq!(style("C0A07500_21", "Type3"), (true, false));
+    assert_eq!(style("C0A05500_14", "Type3"), (false, false));
+    assert_eq!(style("C0A07580_19", "Type3"), (true, false));
+    assert_eq!(style("C0T17500", "Type3"), (true, true));
+    assert_eq!(style("C0T15500", "Type3"), (false, true));
+    // Other names, and other kinds of font, say nothing this way.
+    assert_eq!(style("C0D0GT18_13", "Type3"), (false, false));
+    assert_eq!(style("C01028_16", "Type3"), (false, false));
+    assert_eq!(style("F7", "Type3"), (false, false));
+    assert_eq!(style("C0A07500_21", "TrueType"), (false, false));
+}
+
 /// An sfnt holding only a Macintosh Roman (1, 0) format 6 cmap over codes 0..=255.
 fn mac_roman_only_sfnt(entries: &[(u8, u16)]) -> Vec<u8> {
     sfnt_with_cmaps(&[(1, 0, mac_format6(entries))])

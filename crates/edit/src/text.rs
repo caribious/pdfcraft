@@ -189,7 +189,7 @@ impl TextLine {
 
     /// Leading used when a single source run wraps into additional rows.
     pub fn wrap_leading(&self) -> f64 {
-        if self.origin.state.leading > 0.0 { self.origin.state.leading * self.origin.k } else { self.size * 1.2 }
+        if self.origin.state.leading > 0.0 { self.origin.state.leading * self.origin.k } else { self.shown_size() * 1.2 }
     }
 }
 

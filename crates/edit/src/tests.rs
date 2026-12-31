@@ -8734,6 +8734,118 @@ fn a_size_asked_for_in_a_bitmap_type3_font_is_the_size_it_looks() {
     assert!((high - 14.4).abs() < 0.05, "twice the 7.2 points its capitals were, not 600: {high}");
 }
 
+/// A page whose `/T3` font is an AFP print driver's bitmap font: device pixels behind an identity
+/// `/FontMatrix`, shown at `0.24 Tf`, with a glyph for `A` only. `name` is the coded font name the
+/// driver gives it (`C0A05500_14`).
+fn bitmap_type3_page(content: &str, name: &str) -> Document {
+    let mut doc = text_page(content);
+    let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"28 0 0 0 28 30 d1 0 0 28 30 re f".to_vec())));
+    let blank = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"14 0 0 0 0 0 d1".to_vec())));
+    let font = doc.add(
+        pdfcraft_cos::parse_indirect(
+            format!(
+                "1 0 obj << /Type /Font /Subtype /Type3 /Name /{name} /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 28 30] /FirstChar 32 /LastChar 66 /Widths [14 {} 28 28] /Encoding << /Differences [32 /space 65 /A /B] >> /CharProcs << /A {} 0 R /space {} 0 R >> >> endobj",
+                "0 ".repeat(32),
+                glyph.num,
+                blank.num
+            )
+            .as_bytes(),
+            0,
+            &|_| None,
+        )
+        .unwrap()
+        .1,
+    );
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(p, |d| {
+        d.set(
+            b"Resources".to_vec(),
+            Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"T3".to_vec(), Object::Ref(font))])))])),
+        )
+    })
+    .unwrap();
+    doc
+}
+
+/// The driver's bitmap fonts carry no descriptor and no `/BaseFont`: the weight is in the AFP
+/// coded font name alone (`C0A075…` is the bold of `C0A055…`). A heading retyped with a letter
+/// its font lacks is set in the bold stand-in, not the regular one.
+#[test]
+fn text_standing_in_for_a_bold_bitmap_font_is_bold() {
+    let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET", "C0A07500_21");
+    assert!(text::text_lines(&doc, 0).unwrap()[0].bold, "the coded font name says bold");
+    text::replace_block(&mut doc, 0, 0, "AB").unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["AB"]);
+    assert!(lines[0].bold, "the stand-in is the bold face: {}", lines[0].base_font);
+    // The regular weight of the same family stays regular.
+    let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET", "C0A05500_14");
+    assert!(!text::text_lines(&doc, 0).unwrap()[0].bold);
+    text::replace_block(&mut doc, 0, 0, "AB").unwrap();
+    assert!(!text::text_lines(&reopen(&doc), 0).unwrap()[0].bold);
+}
+
+/// A word made bold inside a line in a bitmap font is drawn in a standard face at the size the
+/// line looks. At the line's own `0.24 Tf` the word was a quarter of a point high: making a word
+/// bold made it vanish.
+#[test]
+fn a_word_made_bold_in_a_bitmap_font_is_as_large_as_the_line_looks() {
+    let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA AA) Tj ET", "C0A05500_14");
+    let range = text::RangeStyle {
+        range: 3..5,
+        family: Some((added::Family::Helvetica, true, false)),
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let bold: Vec<_> = lines.iter().filter(|l| l.bold).collect();
+    assert_eq!(bold.len(), 1, "{lines:?}");
+    assert_eq!(bold[0].text.trim(), "AA");
+    assert!((bold[0].shown_size() - 10.0).abs() < 0.05, "the 10 points the line looks, not 0.24: {}", bold[0].shown_size());
+    let rest: Vec<_> = lines.iter().filter(|l| !l.bold).collect();
+    assert!(rest.iter().all(|l| (l.shown_size() - 10.0).abs() < 0.05), "the words left alone keep their size: {rest:?}");
+}
+
+/// A line in a bitmap font that wraps (a word made bold no longer fits) puts its second row a
+/// line below, measured in the points the text looks. From the `0.24 Tf` operand the step was a
+/// third of a point, and the wrapped word was drawn on top of the row it came from.
+#[test]
+fn a_wrapped_row_in_a_bitmap_font_is_a_line_below() {
+    let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA AA AA) Tj ET", "C0A05500_14");
+    let range = text::RangeStyle {
+        range: 0..2,
+        family: Some((added::Family::Helvetica, true, false)),
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { width: Some(40.0), ranges: vec![range], ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    // The bottoms of the boxes: a row's two faces differ by their descenders (under 4 points).
+    let mut rows: Vec<f64> = lines.iter().map(|l| l.rect[1]).collect();
+    rows.sort_by(f64::total_cmp);
+    rows.dedup_by(|a, b| (*a - *b).abs() < 4.0);
+    assert!(rows.len() >= 2, "40 points hold two words of three: {lines:?}");
+    assert!(rows.windows(2).all(|w| w[1] - w[0] > 7.0), "rows a line apart, not on top of each other: {rows:?}");
+}
+
 /// A bank statement from an AFP print driver draws each amount twice: a white copy, then the
 /// black one on top. Only the copy on top is a paragraph to click, so the text typed over it is
 /// drawn in the ink the reader sees, not white on white.
