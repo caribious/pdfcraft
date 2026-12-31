@@ -14,6 +14,7 @@ mod ocr_edit;
 mod ocr_scan_edit;
 mod ocr_scan_font;
 mod office_export_images;
+mod optimize_unembed_fonts;
 mod page_templates;
 mod private_image_resize;
 mod private_text_glyphs;
