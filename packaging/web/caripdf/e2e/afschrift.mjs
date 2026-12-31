@@ -140,6 +140,10 @@ async function main() {
     await openRow("credit"); await selectWord("credit", "CR");
     await clickButton("Superscript"); await closeField();
   });
+  await step("make one word subscript", async () => {
+    await openRow("bank"); await selectWord("bank", "Bank");
+    await clickButton("Subscript"); await closeField();
+  });
   await shot("4-after");
 
   // 5. The saved PDF holds the edits, drawn so a reader sees them.
@@ -192,6 +196,11 @@ async function main() {
     const shownSize = raised ? size(raised) / scale : 0;
     check('"CR" is superscript: smaller, in the row\'s own font', !!raised && raised.text.trim() === "CR" && raised.font === "Sonoran Sans Serif" && shownSize > 4 && shownSize < 8.5, say([raised].filter(Boolean)) + ` ≈ ${shownSize.toFixed(1)} pt`);
     check('"CR" is raised above its row, by a few points', !!raised && !!amount && amount.rect[3] - raised.rect[3] > 1.5 && amount.rect[3] - raised.rect[3] < 7 && raised.rect[0] >= amount.rect[2] - 1, JSON.stringify([amount?.rect, raised?.rect]));
+    const [northwind, lowered] = [one("Northwind"), of("Bank").find((l) => l.text.trim() === "Bank")];
+    const subSize = lowered ? size(lowered) / scale : 0;
+    check('"Bank" is subscript: smaller, in the row\'s own font', !!lowered && lowered.font === "Sonoran Sans Serif" && subSize > 4 && subSize < 8.5, say(of("Bank")) + ` ≈ ${subSize.toFixed(1)} pt`);
+    check('"Bank" is lowered below its row, by a few points', !!lowered && !!northwind && lowered.rect[3] - northwind.rect[3] > 0.5 && lowered.rect[3] - northwind.rect[3] < 6, JSON.stringify([northwind?.rect, lowered?.rect]));
+    check("the words around it keep their size and row", [northwind, one("N.V.")].every((l) => l && Math.abs(size(l) - 0.24) < 0.001) && Math.abs((one("N.V.")?.rect[3] ?? 0) - (northwind?.rect[3] ?? 1)) < 0.5, say([northwind, one("N.V.")].filter(Boolean)));
     execFileSync(CLI, ["render", file, "--page", "1", "--dpi", "110", "--out", join(OUT, "saved.png")]);
   });
 
