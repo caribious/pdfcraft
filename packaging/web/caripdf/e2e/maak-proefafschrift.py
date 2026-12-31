@@ -150,8 +150,9 @@ def main():
     left("island", regular, "LAKELAND, EAST AND WEST ISLAND", 83, 604)
     right("account", regular, "Day to Day Business Account", 583, 604)
     # A notice in the serif face, and the job line in the fixed-pitch one.
-    # (Not as wide as the address rows: a row that ends where another does reads as right-aligned.)
-    show("notice", serif, "Please notify the Bank in writing of any errors.", 97, 568)
+    # It ends where the island row's trailing blanks do, which is no edge to be aligned to: retyped
+    # shorter it must stay at its left edge (afschrift.mjs checks).
+    show("notice", serif, "Please notify the Bank in writing of any errors within 30 days.", 97, 568)
     show("job", mono, "JOB1 HRI 0014-31-000 000097", 58, 422)  # in view without scrolling: the test clicks it
     # The summary: a bold heading in two pieces, labels in the small face, amounts drawn twice.
     show("summary1", bold_small, "STATEMENT ", 280, 532)

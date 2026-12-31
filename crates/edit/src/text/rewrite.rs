@@ -510,6 +510,9 @@ fn paragraph_gaps(
 /// is not recognised — the paragraph box carries no alignment of its own, and guessing one would
 /// move text that is currently left where the author put it.
 ///
+/// Only an edge of ink counts as another row's edge: one that is the end of its trailing blanks,
+/// or the start of its leading ones, is where nothing is drawn.
+///
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
 /// font stated at a hundred points would swallow every row on the page.
@@ -537,10 +540,12 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left
         if b.lines.contains(&i) {
             continue;
         }
-        if (other.rect[2] - right).abs() <= tol {
+        // An edge made of blanks is one the reader can't see: a row padded to a fixed width, as
+        // a print driver writes an address, ends at its last blank, and nothing lines up with that.
+        if (other.rect[2] - right).abs() <= tol && !other.text.ends_with(char::is_whitespace) {
             right_aligned = true;
         }
-        if (other.rect[0] - left).abs() <= tol {
+        if (other.rect[0] - left).abs() <= tol && !other.text.starts_with(char::is_whitespace) {
             left_aligned = true;
         }
     }

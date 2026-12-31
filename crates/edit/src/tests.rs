@@ -8860,6 +8860,41 @@ fn a_wrapped_row_in_a_bitmap_font_is_a_line_below() {
     assert!(rows.windows(2).all(|w| w[1] - w[0] > 7.0), "rows a line apart, not on top of each other: {rows:?}");
 }
 
+/// A row padded with blanks to a fixed width, as a print driver writes an address, ends where
+/// its last blank does: nothing the reader sees stands there. Another row that happens to end
+/// at that spot is not aligned to it. Retyped shorter it stays where it starts, rather than
+/// sliding right to keep an edge no one can see.
+#[test]
+fn a_row_ending_where_another_rows_trailing_blanks_do_is_not_right_aligned() {
+    let page = |x: f64| {
+        text_page(&format!("BT /F1 12 Tf 72 700 Td (TOWN, ISLAND          ) Tj ET BT /F1 12 Tf {x} 650 Td (Please tell us of any errors.) Tj ET"))
+    };
+    let rects = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().map(|l| (l.text.clone(), l.rect)).collect::<Vec<_>>();
+    let measured = rects(&page(100.0));
+    let (padded, notice) = (measured[0].1, measured[1].1);
+    assert!(measured[0].0.ends_with(' '), "the padded row keeps its blanks: {measured:?}");
+    // The notice ends exactly where the padded row's blanks do, and starts under nothing.
+    let x = padded[2] - (notice[2] - notice[0]);
+    let mut doc = page(x);
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("Please")).unwrap();
+    text::replace_block(&mut doc, 0, block, "Any errors?").unwrap();
+    let doc = reopen(&doc);
+    let line = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text.starts_with("Any")).unwrap();
+    assert!((line.rect[0] - x).abs() < 0.5, "the shorter row starts where it did ({x}): {:?}", line.rect);
+
+    // Against a row that ends there in ink, it is right-aligned as before.
+    let inked =
+        |x: f64| text_page(&format!("BT /F1 12 Tf 272 700 Td (TOWN, ISLAND) Tj ET BT /F1 12 Tf {x} 650 Td (Please tell us of any errors.) Tj ET"));
+    let measured = rects(&inked(100.0));
+    let right = measured[0].1[2];
+    let mut doc = inked(right - (measured[1].1[2] - measured[1].1[0]));
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.starts_with("Please")).unwrap();
+    text::replace_block(&mut doc, 0, block, "Any errors?").unwrap();
+    let doc = reopen(&doc);
+    let line = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text.starts_with("Any")).unwrap();
+    assert!((line.rect[2] - right).abs() < 0.5, "the shorter row ends where it did ({right}): {:?}", line.rect);
+}
+
 /// A bank statement from an AFP print driver draws each amount twice: a white copy, then the
 /// black one on top. Only the copy on top is a paragraph to click, so the text typed over it is
 /// drawn in the ink the reader sees, not white on white.
