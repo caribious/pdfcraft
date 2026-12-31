@@ -8830,6 +8830,91 @@ fn a_word_made_bold_in_a_bitmap_font_is_as_large_as_the_line_looks() {
     assert!(rest.iter().all(|l| (l.shown_size() - 10.0).abs() < 0.05), "the words left alone keep their size: {rest:?}");
 }
 
+/// Adds another bitmap font to a [`bitmap_type3_page`], as `/resource`: glyphs for `A` and the
+/// blank, in a cell `height` units high (30 looks 10 points at `0.24 Tf`, 24 looks 8).
+fn add_bitmap_type3(doc: &mut Document, resource: &str, name: &str, height: u32) {
+    let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), format!("28 0 0 0 28 {height} d1 0 0 28 {height} re f").into_bytes())));
+    let blank = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"14 0 0 0 0 0 d1".to_vec())));
+    let font = doc.add(
+        pdfcraft_cos::parse_indirect(
+            format!(
+                "1 0 obj << /Type /Font /Subtype /Type3 /Name /{name} /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 28 {height}] /FirstChar 32 /LastChar 66 /Widths [14 {} 28 28] /Encoding << /Differences [32 /space 65 /A /B] >> /CharProcs << /A {} 0 R /space {} 0 R >> >> endobj",
+                "0 ".repeat(32),
+                glyph.num,
+                blank.num
+            )
+            .as_bytes(),
+            0,
+            &|_| None,
+        )
+        .unwrap()
+        .1,
+    );
+    let p = pdfcraft_model::pages(doc)[0].obj;
+    doc.update_dict(p, |d| {
+        let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
+        let mut fonts = resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+        fonts.set(resource.as_bytes().to_vec(), Object::Ref(font));
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+    })
+    .unwrap();
+}
+
+/// A statement that has its family's bold as a bitmap font of the same size sets a word made
+/// bold in that font: the bank's own bold, in its own widths, not Helvetica Bold standing in.
+/// The editor asks for bold as a standard face; the page's own face of that family and weight
+/// is the closer answer when it has a glyph for every letter of the word.
+#[test]
+fn a_word_made_bold_in_a_bitmap_font_uses_the_pages_bold_bitmap_font() {
+    let bold_word = |doc: &mut Document, text: Option<&str>, range: std::ops::Range<usize>| {
+        let range = text::RangeStyle {
+            range,
+            family: Some((added::Family::Helvetica, true, false)),
+            bold: None,
+            italic: None,
+            resource: None,
+            size: None,
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        };
+        text::rewrite_block(doc, 0, 0, text, &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+        let lines = text::text_lines(&reopen(doc), 0).unwrap();
+        let bold: Vec<_> = lines.iter().filter(|l| l.bold).cloned().collect();
+        assert_eq!(bold.len(), 1, "{lines:?}");
+        assert!(lines.iter().all(|l| (l.shown_size() - 10.0).abs() < 0.05), "every run looks 10 points: {lines:?}");
+        bold.into_iter().next().unwrap()
+    };
+    let page = || {
+        let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA AA) Tj ET", "C0A05500_14");
+        add_bitmap_type3(&mut doc, "T8", "C0A07580_19", 24); // the bold, but the 8 point one
+        add_bitmap_type3(&mut doc, "TS", "C0T07500_22", 30); // a bold of the size, but the serif
+        doc
+    };
+    // Neither is this row's bold: the standard face stands in, as without them.
+    let mut doc = page();
+    assert_eq!(bold_word(&mut doc, None, 3..5).base_font, "Helvetica-Bold");
+    // With the family's bold at the row's size on the page, that font draws the word.
+    let mut doc = page();
+    add_bitmap_type3(&mut doc, "TB", "C0A07500_21", 30);
+    let word = bold_word(&mut doc, None, 3..5);
+    assert_eq!((word.font.as_str(), word.text.trim(), word.size), ("TB", "AA", 0.24), "{word:?}");
+    // So does a whole row made bold.
+    let mut doc = page();
+    add_bitmap_type3(&mut doc, "TB", "C0A07500_21", 30);
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { family: Some((added::Family::Helvetica, true, false)), ..Default::default() })
+        .unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.iter().map(|l| (l.font.as_str(), l.text.as_str(), l.size)).collect::<Vec<_>>(), [("TB", "AA AA", 0.24)]);
+    // A word with a letter that font has no glyph for is not its to draw.
+    let mut doc = page();
+    add_bitmap_type3(&mut doc, "TB", "C0A07500_21", 30);
+    assert_eq!(bold_word(&mut doc, Some("AA AB"), 3..5).base_font, "Helvetica-Bold");
+}
+
 /// A line in a bitmap font that wraps (a word made bold no longer fits) puts its second row a
 /// line below, measured in the points the text looks. From the `0.24 Tf` operand the step was a
 /// third of a point, and the wrapped word was drawn on top of the row it came from.

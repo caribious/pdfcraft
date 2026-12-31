@@ -14,6 +14,7 @@
 //   * the stand-in face was set at 0.24 points, so the row seemed deleted; the field typed at 1 px;
 //   * a retyped bold heading came back regular, and a word made bold vanished;
 //   * a row in the serif or the fixed-pitch face was retyped in Helvetica.
+// A word made bold is set in the statement's own bold font when that has its letters.
 // E2E_DIST=dir serves another build than dist/web (an older one, to see the test fail on it).
 // Each step prints ✓ or ✗; a failure saves a screenshot in the output folder. Exit 1 on any ✗.
 import { execFileSync } from "node:child_process";
@@ -142,9 +143,13 @@ async function main() {
     check("the retyped heading is still bold", of("OVERVIEW").length > 0 && of("OVERVIEW").every(isBold), say(of("OVERVIEW")));
     check("the row made bold is bold", of("SPRINGFIELD").length > 0 && of("SPRINGFIELD").every(isBold) && Math.abs(size(one("SPRINGFIELD")) - 10) < 0.6, say(of("SPRINGFIELD")));
     check("the row above it is not", of("ZAQ").every((l) => !isBold(l)));
-    for (const [word, before, after] of [["EAST", "LAKELAND", "AND WEST ISLAND"], ["Business", "Day to Day", "Account"]]) {
+    // "EAST" is spelled with letters the statement's own bold font has (it sets TRANSACTION DETAIL),
+    // so the bank's bold draws it, at that font's own 0.24 Tf; "Business" isn't, and Helvetica Bold
+    // stands in at the 10 points the row looks.
+    for (const [word, before, after, own] of [["EAST", "LAKELAND", "AND WEST ISLAND", true], ["Business", "Day to Day", "Account", false]]) {
       const w = of(word).filter(isBold);
-      check(`"${word}" alone is bold, as large as its row`, w.length === 1 && w[0].text.trim() === word && Math.abs(size(w[0]) - 10) < 0.6, say(of(word)));
+      const face = own ? w[0]?.font === "Sonoran Sans Serif Bold" && Math.abs(size(w[0]) - 0.24) < 0.01 : w[0]?.font === "Helvetica-Bold" && Math.abs(size(w[0]) - 10) < 0.6;
+      check(`"${word}" alone is bold, in ${own ? "the statement's own bold" : "the stand-in bold"}`, w.length === 1 && w[0].text.trim() === word && face, say(of(word)));
       const [b, a] = [one(before), one(after)];
       const ok = w.length === 1 && b && a && !isBold(b) && !isBold(a)
         // One row, in order, nothing on top of anything: before | word | after.

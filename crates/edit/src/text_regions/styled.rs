@@ -769,6 +769,89 @@ fn replacement_text<'a>(block: &'a TextBlock, text: Option<&'a str>) -> Result<&
     Ok(draft)
 }
 
+/// `style` with each range that asks a bitmap Type 3 font's text for another weight or slant of
+/// its own family given the page's bitmap font of that face, when the page has one.
+///
+/// A print driver's statement sets bold in a bitmap font of its own (`C0A075…` beside `C0A055…`),
+/// and the editor asks for bold as a standard face of the family the text is read as. The page's
+/// own bold is what the rest of the statement's bold is set in: same design, same widths. It is
+/// taken only when it is that family in the weight and slant asked for, looks the size the text
+/// does (a bold at another size is another font), and has a glyph for every character of the
+/// range; anything else keeps the standard face, as before.
+pub(crate) fn page_bitmap_faces<'a>(
+    doc: &Document,
+    page: usize,
+    block: &TextBlock,
+    lines: &[TextLine],
+    draft: &str,
+    style: &'a BlockStyle,
+) -> std::borrow::Cow<'a, BlockStyle> {
+    let asks = |range: &RangeStyle| range.family.is_some() && range.resource.is_none();
+    // A face asked of the whole paragraph is one asked of all its text.
+    let whole = style.ranges.is_empty() && style.family.is_some() && style.bold.is_none();
+    if style.resource.is_some() || !(whole || style.ranges.iter().any(asks)) {
+        return std::borrow::Cow::Borrowed(style);
+    }
+    let Ok(sources) = draft_sources(block, draft, style) else { return std::borrow::Cow::Borrowed(style) };
+    let Some(fonts) = page_dict(doc, page)
+        .ok()
+        .and_then(|p| p.dict.get(b"Resources").and_then(|resources| doc.resolve(resources).as_dict().cloned()))
+        .and_then(|resources| resources.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned()))
+    else {
+        return std::borrow::Cow::Borrowed(style);
+    };
+    let bitmap = |name: &[u8]| {
+        let font = doc.resolve(fonts.get(name)?);
+        let metrics = Metrics::from_dict(doc, font.as_dict()?);
+        let em = metrics.type3_em()?;
+        (!metrics.base_font.is_empty()).then_some((metrics, em))
+    };
+    let mut own = style.clone();
+    if whole {
+        own.ranges.push(RangeStyle {
+            range: 0..draft.len(),
+            family: own.family.take(),
+            bold: None,
+            italic: None,
+            resource: None,
+            size: None,
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        });
+    }
+    let mut changed = false;
+    for range in own.ranges.iter_mut().filter(|range| asks(range)) {
+        let Some((family, bold, italic)) = range.family else { continue };
+        let Some(text) = draft.get(range.range.clone()) else { continue };
+        // Every source row the range covers is in one font: the one whose other face is looked for.
+        let mut rows =
+            sources.iter().filter(|(span, _)| span.start < range.range.end && range.range.start < span.end).filter_map(|(_, i)| lines.get(*i));
+        let Some(row) = rows.next() else { continue };
+        if rows.any(|other| other.font != row.font) || (bold, italic) == (row.bold, row.italic) || family != source_family(&row.base_font) {
+            continue;
+        }
+        let Some((_, em)) = bitmap(row.font.as_bytes()) else { continue };
+        let plain = row.base_font.trim_end_matches(" Italic").trim_end_matches(" Bold");
+        let wanted = format!("{plain}{}{}", if bold { " Bold" } else { "" }, if italic { " Italic" } else { "" });
+        let found = fonts
+            .iter()
+            .take(256)
+            .filter(|(name, _)| *name != row.font.as_bytes())
+            .filter_map(|(name, _)| bitmap(name).map(|(metrics, other)| (name, metrics, other)))
+            .filter(|(_, metrics, other)| metrics.base_font == wanted && (other / em - 1.0).abs() < 0.1 && source_encodes(metrics, text))
+            .min_by(|a, b| (a.2 - em).abs().total_cmp(&(b.2 - em).abs()));
+        if let Some((name, _, _)) = found {
+            range.resource = Some(String::from_utf8_lossy(name).into_owned());
+            (range.family, range.bold, range.italic) = (None, None, None);
+            changed = true;
+        }
+    }
+    if changed { std::borrow::Cow::Owned(own) } else { std::borrow::Cow::Borrowed(style) }
+}
+
 fn has_no_effective_style_change(block: &TextBlock, draft: &str, style: &BlockStyle) -> bool {
     draft == block.editor_text && *style == BlockStyle::default()
 }
@@ -1182,6 +1265,9 @@ fn apply_range_styles<'a>(
                 }
                 if let Some(resource) = &range.resource {
                     line.font = resource.clone();
+                    if let Some(face) = page.faces.get(resource).filter(|face| face.em != 1.0) {
+                        (line.bold, line.italic) = (face.style.bold, face.style.italic);
+                    }
                 } else if face.is_some() {
                     synthesized.insert(line.font.clone(), line.base_font.clone());
                 }
@@ -1189,12 +1275,16 @@ fn apply_range_styles<'a>(
                 // bitmap Type 3 font for another face is set at the size the line looked, not at
                 // the bitmap font's `Tf` operand (`0.24`, a quarter of a point in Helvetica); one
                 // that stays in it takes a size asked for over the font's own scale.
-                let leaves_font = face.is_some() || range.resource.is_some();
-                match (range.size, leaves_font) {
-                    (Some(size), true) => (line.size, line.em) = (size, 1.0),
-                    (Some(size), false) => line.size = size / line.em,
-                    (None, true) => (line.size, line.em) = (line.size * line.em, 1.0),
-                    (None, false) => {}
+                // A font resource that is itself a bitmap font is set over its own scale.
+                let to_em = match (&range.resource, face) {
+                    (Some(resource), _) => Some(page.faces.get(resource).map_or(1.0, |face| face.em)),
+                    (None, Some(_)) => Some(1.0),
+                    (None, None) => None,
+                };
+                match (range.size, to_em) {
+                    (size, Some(em)) => (line.size, line.em) = (size.unwrap_or(line.size * line.em) / em, em),
+                    (Some(size), None) => line.size = size / line.em,
+                    (None, None) => {}
                 }
                 if let Some(color) = range.color {
                     line.color = color;
@@ -1590,6 +1680,8 @@ impl FontStyle {
 struct ResourceFace {
     family: Option<crate::added::Family>,
     style: FontStyle,
+    /// The font's own scale when it is a bitmap Type 3 font ([`Metrics::type3_em`]), else 1.
+    em: f64,
 }
 
 /// What the ranges' formatting is checked against and their faces are named from: the page's
@@ -1644,7 +1736,7 @@ fn resource_faces<'a>(
         }
         if *name == thai_choice {
             if pdfcraft_fonts::document_thai_font().is_some() {
-                faces.insert(name.clone(), ResourceFace { family: None, style: FontStyle { bold: false, italic: false } });
+                faces.insert(name.clone(), ResourceFace { family: None, style: FontStyle { bold: false, italic: false }, em: 1.0 });
             }
             continue;
         }
@@ -1652,7 +1744,11 @@ fn resource_faces<'a>(
             continue;
         };
         let metrics = Metrics::from_dict(doc, &font);
-        let face = ResourceFace { family: named_family(&metrics.base_font), style: FontStyle::of(doc, &font, &metrics) };
+        let face = ResourceFace {
+            family: named_family(&metrics.base_font),
+            style: FontStyle::of(doc, &font, &metrics),
+            em: metrics.type3_em().unwrap_or(1.0),
+        };
         parsed.insert(name.clone(), metrics);
         faces.insert(name.clone(), face);
     }
