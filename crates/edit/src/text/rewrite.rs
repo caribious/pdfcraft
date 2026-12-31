@@ -95,7 +95,8 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
                 let spacing = target.origin.state.char_spacing;
                 for run in runs {
-                    replacement.push(Op::new("Tf", vec![Object::name(&run.name), pdfcraft_content::num(size)]));
+                    // A stand-in for a bitmap Type 3 font is as large as that font looks (`TextLine::em`).
+                    replacement.push(Op::new("Tf", vec![Object::name(&run.name), pdfcraft_content::num(size * target.em)]));
                     if let Some(tc) = run.spacing {
                         // A variation selector's empty glyph: shown at spacing zero, then the
                         // line's own spacing back, so it adds no advance.
@@ -153,14 +154,14 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                                     )?);
                                 }
                             } else {
-                                replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size)]));
+                                replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size * target.em)]));
                                 replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(pdfcraft_fonts::win_ansi(&run)))]));
                             }
                         }
                         replacement.push(Op::new("EMC", Vec::new()));
                     }
                     None => {
-                        replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size)]));
+                        replacement.push(Op::new("Tf", vec![Object::name(&substitute_name), pdfcraft_content::num(size * target.em)]));
                         replacement.push(Op::new("Tj", vec![Object::String(PdfString::literal(win))]));
                     }
                 }

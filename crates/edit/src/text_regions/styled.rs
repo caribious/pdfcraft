@@ -1298,7 +1298,7 @@ fn apply_range_styles<'a>(
                 if let Some(rise) = range.rise {
                     // The baseline read is the raised one; keep the line's own baseline where it was.
                     let unraised = line.origin.baseline - line.rise();
-                    let drawn = range.size.or(style.size).or(phrase_size).unwrap_or(line.size);
+                    let drawn = range.size.or(style.size).or(phrase_size.map(|size| size * line.em)).unwrap_or(line.size * line.em);
                     line.origin.state.rise = text_space_rise(&line, drawn, rise)?;
                     line.origin.baseline = unraised + line.rise();
                 }
@@ -2467,7 +2467,10 @@ pub(crate) fn rewrite_styled_block(
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
-        overrides.get(&index).and_then(|r| r.size).or(style.size).or(phrase_size).unwrap_or(source.size).max(MIN_SIZE) / source.origin.k.max(1e-6)
+        // A size asked for is in points as they look; a run a bitmap Type 3 font draws is set at
+        // that many points over the font's own scale (`TextLine::em`, 1 for any other font).
+        let asked = overrides.get(&index).and_then(|r| r.size).or(style.size).map(|size| size / source.em);
+        asked.or(phrase_size).unwrap_or(source.size).max(MIN_SIZE / source.em) / source.origin.k.max(1e-6)
     };
     // A source run may carry TJ kerning/justification that is absent from its text state.
     // Keep its measured advance when rebuilding the run instead of making it wrap on entry.

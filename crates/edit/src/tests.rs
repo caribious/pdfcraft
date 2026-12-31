@@ -8915,6 +8915,68 @@ fn a_word_made_bold_in_a_bitmap_font_uses_the_pages_bold_bitmap_font() {
     assert_eq!(bold_word(&mut doc, Some("AA AB"), 3..5).base_font, "Helvetica-Bold");
 }
 
+/// A size on a range, or on a paragraph that has ranges, is in points as they look, whichever
+/// font draws the run: kept in the bitmap font it is that many points over the font's own scale.
+/// Written as the `Tf` operand, 6 points of superscript were glyphs 250 points high.
+#[test]
+fn a_size_on_a_range_in_a_bitmap_font_is_the_size_it_looks() {
+    let range = |range: std::ops::Range<usize>, size: Option<f64>, rise: Option<f64>, color: Option<[f64; 3]>| text::RangeStyle {
+        range,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size,
+        color,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise,
+    };
+    let page = || bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA AA) Tj ET", "C0A05500_14");
+    let shown = |doc: &Document| {
+        text::text_lines(&reopen(doc), 0).unwrap().into_iter().map(|l| (l.text.trim().to_owned(), l.shown_size(), l.rect)).collect::<Vec<_>>()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.05;
+
+    // A smaller word.
+    let mut doc = page();
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { ranges: vec![range(3..5, Some(5.0), None, None)], ..Default::default() }).unwrap();
+    let runs = shown(&doc);
+    assert!(runs.len() == 2 && near(runs[0].1, 10.0) && near(runs[1].1, 5.0), "{runs:?}");
+
+    // A superscript: smaller, and raised by the points asked.
+    let mut doc = page();
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { ranges: vec![range(3..5, Some(6.0), Some(3.0), None)], ..Default::default() })
+        .unwrap();
+    let runs = shown(&doc);
+    assert!(runs.len() == 2 && near(runs[0].1, 10.0) && near(runs[1].1, 6.0), "{runs:?}");
+    assert!(near(runs[1].2[1] - runs[0].2[1], 3.0), "raised 3 points: {runs:?}");
+
+    // A size for the paragraph, with a range that only colours a word.
+    let mut doc = page();
+    let style = text::BlockStyle { size: Some(12.0), ranges: vec![range(3..5, None, None, Some([1.0, 0.0, 0.0]))], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap();
+    let runs = shown(&doc);
+    assert!(!runs.is_empty() && runs.iter().all(|r| near(r.1, 12.0)), "{runs:?}");
+}
+
+/// A single line retyped ([`text::replace_line`]) with a letter its bitmap font lacks gets its
+/// stand-in at the size the line looks, as a paragraph does.
+#[test]
+fn a_line_retyped_in_a_bitmap_font_is_as_large_as_it_looked() {
+    let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET", "C0A05500_14");
+    text::replace_line(&mut doc, 0, 0, "AB").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let text: String = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, "AB");
+    assert!(
+        lines.iter().all(|l| (l.shown_size() - 10.0).abs() < 0.05),
+        "{:?}",
+        lines.iter().map(|l| (&l.text, &l.base_font, l.size, l.em)).collect::<Vec<_>>()
+    );
+}
+
 /// A line in a bitmap font that wraps (a word made bold no longer fits) puts its second row a
 /// line below, measured in the points the text looks. From the `0.24 Tf` operand the step was a
 /// third of a point, and the wrapped word was drawn on top of the row it came from.
