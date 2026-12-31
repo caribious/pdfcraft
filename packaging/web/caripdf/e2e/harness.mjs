@@ -3,9 +3,9 @@
 // (`?control` → window.pdfcraft), and ✓/✗ bookkeeping. See run.mjs and afschrift.mjs.
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, existsSync, readdirSync, writeFileSync, statSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname, extname, resolve } from "node:path";
+import { join, dirname, basename, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
@@ -80,7 +80,10 @@ async function chrome() {
 export async function start(fixture) {
   const target = process.argv[2];
   let server;
-  if (!target) server = await serve(resolve(process.env.E2E_DIST || join(REPO, "dist/web")), fixture);
+  const dist = target ? null : resolve(process.env.E2E_DIST || join(REPO, "dist/web"));
+  // The note of an earlier green run goes first: a run that breaks off halfway leaves none.
+  proof(dist, false);
+  if (dist) server = await serve(dist, fixture);
   const base = (target || server.url).replace(/\/$/, "");
   console.log(`CaribiPDF e2e against ${base}\n(output: ${OUT})\n`);
 
@@ -174,9 +177,27 @@ export async function start(fixture) {
     c.close();
     server?.close();
     console.log(`\n${results.length - failed} passed, ${failed} failed${failed ? ` (screenshots in ${OUT})` : ""}`);
+    proof(dist, failed === 0 && results.length > 0);
     process.exit(failed ? 1 : 0);
   };
   return { s, c, js, api, input, state, until, shot, step, ready, open, download, finish, base, errors, logs };
+}
+
+/// Which build a folder holds: the name of its app's .wasm, which carries a hash of its contents.
+export function buildOf(dir) {
+  try { return readFileSync(join(dir, "index.html"), "utf8").match(/pdfcraft-web-[0-9a-f]+_bg\.wasm/)?.[0] ?? null; } catch { return null; }
+}
+
+/// Notes in dist/e2e-groen/<test>.json that this test passed on the local build `dir`, or takes
+/// the note away when it failed. upload.sh puts a build live only with a note for it from every
+/// test. A run against a site (no `dir`) proves nothing about a local build and leaves no note.
+function proof(dir, green) {
+  if (!dir) return;
+  const test = basename(process.argv[1], ".mjs");
+  const file = join(REPO, "dist/e2e-groen", `${test}.json`);
+  mkdirSync(dirname(file), { recursive: true });
+  if (green) writeFileSync(file, JSON.stringify({ test, build: buildOf(dir), at: new Date().toISOString() }) + "\n");
+  else rmSync(file, { force: true });
 }
 
 /// Runs the steps `script` gives through `pdfcraft-cli run` and returns the report.
