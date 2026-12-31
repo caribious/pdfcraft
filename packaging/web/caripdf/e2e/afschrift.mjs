@@ -20,7 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { HERE, OUT, CLI, check, sleep, start, cli } from "./harness.mjs";
+import { HERE, OUT, CLI, check, sleep, start, cli, readPam } from "./harness.mjs";
 
 const FIXTURE = join(HERE, "proefafschrift.pdf");
 const { page: PAGE, rows: ROWS } = JSON.parse(readFileSync(join(HERE, "proefafschrift.json"), "utf8"));
@@ -111,6 +111,15 @@ async function main() {
     await openRow("detail"); await retype("TRANSACTION OVERVIEW"); await closeField();
   });
 
+  // 3a. A transaction: its date, and its description, a row indented and padded with blanks
+  // in a column of such rows. Its blanks end where the amounts above end, which once made it a
+  // right-aligned row: retyped, it slid to the right.
+  await step("retype a transaction's date and description", async () => {
+    await openRow("date"); await retype("3112"); await closeField();
+    await openRow("desc"); await retype("   Credit Deposit"); await closeField();
+    await openRow("ref"); await retype("   480216      -Card Credit             "); await closeField();
+  });
+
   // 3b. The stand-in is in the family the bitmap font's name says.
   await step("retype a serif row and a fixed-pitch row", async () => {
     await openRow("notice"); await retype("Queries? Mail the Bank quickly."); await closeField();
@@ -143,6 +152,39 @@ async function main() {
   await step("make one word subscript", async () => {
     await openRow("bank"); await selectWord("bank", "Bank");
     await clickButton("Subscript"); await closeField();
+  });
+  // 4c. The other formatting of the Format text panel, each on a row of its own.
+  await step("make one word italic", async () => {
+    await openRow("road"); await selectWord("road", "Harbour");
+    await clickButton("Italic"); await closeField();
+  });
+  await step("underline a row", async () => {
+    await openRow("label_debits"); await key("A", { command: true }); await sleep(200);
+    await clickButton("Underline"); await closeField();
+  });
+  await step("colour a row", async () => {
+    await openRow("label_credits"); await key("A", { command: true }); await sleep(200);
+    const well = ((await api("ui.inspect", { query: "Text color" })).widgets || []).find((w) => w.rect && w.role === "ColorWell");
+    if (!check("the Text color well is on screen", !!well)) return;
+    await input("ui.click", { x: (well.rect[0] + well.rect[2]) / 2, y: (well.rect[1] + well.rect[3]) / 2 }); await sleep(800);
+    const hex = ((await api("ui.inspect", { query: "Hex color" })).widgets || []).find((w) => w.rect && w.role === "TextInput");
+    if (!check("the colour dialog has a Hex color field", !!hex)) return;
+    await input("ui.click", { x: (hex.rect[0] + hex.rect[2]) / 2, y: (hex.rect[1] + hex.rect[3]) / 2 }); await sleep(300);
+    await key("A", { command: true }); await input("ui.type", { text: "CC0000" }); await key("Enter"); await sleep(500);
+    const ok = ((await api("ui.inspect", { query: "OK" })).widgets || []).find((w) => w.rect && w.role === "Button" && w.label === "OK");
+    if (ok) { await input("ui.click", { x: (ok.rect[0] + ok.rect[2]) / 2, y: (ok.rect[1] + ok.rect[3]) / 2 }); await sleep(600); }
+    await shot("3c-colour"); await closeField();
+  });
+  await step("set a row in another family", async () => {
+    await openRow("tel"); await key("A", { command: true }); await sleep(200);
+    const combo = ((await api("ui.inspect", { query: "Font family" })).widgets || []).find((w) => w.rect && w.role === "ComboBox");
+    if (!check("the Font family list is on screen", !!combo)) return;
+    await input("ui.click", { x: (combo.rect[0] + combo.rect[2]) / 2, y: (combo.rect[1] + combo.rect[3]) / 2 }); await sleep(700);
+    const times = ((await api("ui.inspect", { query: "Times" })).widgets || []).filter((w) => w.rect && /^Times/.test(w.label || w.value || ""));
+    if (!check("the list offers Times", times.length > 0, JSON.stringify(((await api("ui.inspect", { query: "Times" })).widgets || []).map((w) => [w.role, w.label, w.value])))) return;
+    const t = times[times.length - 1].rect;
+    await input("ui.click", { x: (t[0] + t[2]) / 2, y: (t[1] + t[3]) / 2 }); await sleep(700);
+    await closeField();
   });
   await shot("4-after");
 
@@ -186,6 +228,11 @@ async function main() {
         && Math.abs(b.rect[3] - a.rect[3]) < 2 && b.rect[2] <= w[0].rect[0] + 1 && w[0].rect[2] <= a.rect[0] + 1;
       check(`the words around "${word}" stay on its row, either side`, !!ok, say([b, ...w, a].filter(Boolean)) + " " + JSON.stringify([b, ...w, a].filter(Boolean).map((l) => l.rect)));
     }
+    for (const [key, text] of [["date", "3112"], ["desc", "Credit Deposit"], ["ref", "-Card Credit"]]) {
+      const l = one(text);
+      check(`the transaction's ${key} is saved in the row's own font, where it started`, of(text).length === 1 && l.font === "Sonoran Sans Serif" && Math.abs(size(l) - 0.24) < 0.001 && Math.abs(l.rect[0] - ROWS[key].left) < 1, say(of(text)) + " " + JSON.stringify([l?.rect, ROWS[key].left]));
+    }
+    check("the date next to it is left alone", count("2005") === 1 && Math.abs((one("2005")?.rect[0] ?? 0) - 97) < 1, say(of("2005")));
     // The row's font draws 10.33 points at 0.24 Tf: 6 points is 0.24 × 6 / 10.33.
     const scale = 0.24 / 10.33;
     const small = of("TRADING");
@@ -201,6 +248,44 @@ async function main() {
     check('"Bank" is subscript: smaller, in the row\'s own font', !!lowered && lowered.font === "Sonoran Sans Serif" && subSize > 4 && subSize < 8.5, say(of("Bank")) + ` ≈ ${subSize.toFixed(1)} pt`);
     check('"Bank" is lowered below its row, by a few points', !!lowered && !!northwind && lowered.rect[3] - northwind.rect[3] > 0.5 && lowered.rect[3] - northwind.rect[3] < 6, JSON.stringify([northwind?.rect, lowered?.rect]));
     check("the words around it keep their size and row", [northwind, one("N.V.")].every((l) => l && Math.abs(size(l) - 0.24) < 0.001) && Math.abs((one("N.V.")?.rect[3] ?? 0) - (northwind?.rect[3] ?? 1)) < 0.5, say([northwind, one("N.V.")].filter(Boolean)));
+    // Italic, underline, colour and family, each alone on its row.
+    const slanted = of("Harbour").filter((l) => /Oblique|Italic/.test(l.font));
+    check('"Harbour" alone is italic, as large as its row', slanted.length === 1 && slanted[0].text.trim() === "Harbour" && Math.abs(size(slanted[0]) - 10) < 0.6, say(of("Harbour")));
+    check("the words after it stay upright, on its row", !!one("Road 15") && !/Oblique|Italic/.test(one("Road 15").font) && Math.abs(one("Road 15").rect[3] - (slanted[0]?.rect[3] ?? 0)) < 2.5 && (slanted[0]?.rect[2] ?? 1e9) <= one("Road 15").rect[0] + 1, say(of("Road 15")) + JSON.stringify([slanted[0]?.rect, one("Road 15")?.rect]));
+    const pam = join(OUT, "saved.pam");
+    execFileSync(CLI, ["render", file, "--page", "1", "--dpi", "288", "--out", pam]);
+    const img = readPam(pam);
+    // Pixels in a box [left, top, right, bottom] in points from the top of the page that `is` true of.
+    const pixels = ([x0, y0, x1, y1], is) => {
+      let n = 0;
+      for (let y = Math.floor(y0 * 4); y < Math.ceil(y1 * 4); y++)
+        for (let x = Math.floor(x0 * 4); x < Math.ceil(x1 * 4); x++) {
+          const i = (y * img.w + x) * img.d;
+          if (is(img.px[i], img.px[i + 1], img.px[i + 2])) n++;
+        }
+      return n;
+    };
+    const isDark = (r, g, b) => r + g + b < 300, isRed = (r, g, b) => r > 150 && g < 90 && b < 90;
+    // A rule is a row of pixels dark nearly all the way across the text: letters never are.
+    const ruleRows = (l, is) => {
+      let n = 0;
+      const [x0, x1] = [Math.floor((l.rect[0] + 4) * 4), Math.ceil((l.rect[2] - 1) * 4)];
+      for (let y = Math.floor(l.rect[1] * 4); y < Math.ceil((l.rect[3] + 2) * 4); y++) {
+        let dark = 0;
+        for (let x = x0; x < x1; x++) { const i = (y * img.w + x) * img.d; if (is(img.px[i], img.px[i + 1], img.px[i + 2])) dark++; }
+        if (dark > (x1 - x0) * 0.85) n++;
+      }
+      return n;
+    };
+    const [debits, opening, credits] = [one("Debits"), one("Opening Balance"), one("Credits")];
+    check("the underlined row is still there, in its own font", of("Debits").length === 1 && debits.font === "Sonoran Sans Serif", say(of("Debits")));
+    const [ruled, bare] = [debits ? ruleRows(debits, isDark) : 0, [opening, credits].filter(Boolean).map((l) => ruleRows(l, (r, g, b) => r + g + b < 600))];
+    check("a rule is drawn under it, and under no other row", ruled >= 1 && bare.every((n) => n === 0), `${ruled} ruled pixel rows under Debits, ${bare} under the others`);
+    check("the coloured row is still there, in its own font", of("Credits").length === 1 && credits.font === "Sonoran Sans Serif", say(of("Credits")));
+    const [red, other] = [credits ? pixels(credits.rect, isRed) : 0, opening ? pixels(opening.rect, isRed) : 0];
+    check("it is drawn in the colour picked, and no other row is", red > 150 && other === 0, `${red} red pixels in Credits, ${other} in Opening Balance`);
+    const tel = one("Tel.No.");
+    check("the row set in Times is in Times, as large as it was, ending where it did", of("Tel.No.").length === 1 && /^Times/.test(tel.font) && Math.abs(size(tel) - 10) < 0.6 && Math.abs(tel.rect[2] - ROWS.tel.x[1]) < 2, say(of("Tel.No.")) + JSON.stringify([tel?.rect, ROWS.tel.x]));
     execFileSync(CLI, ["render", file, "--page", "1", "--dpi", "110", "--out", join(OUT, "saved.png")]);
   });
 

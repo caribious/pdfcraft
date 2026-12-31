@@ -511,8 +511,8 @@ fn paragraph_gaps(
 /// is not recognised — the paragraph box carries no alignment of its own, and guessing one would
 /// move text that is currently left where the author put it.
 ///
-/// Only an edge of ink counts as another row's edge: one that is the end of its trailing blanks,
-/// or the start of its leading ones, is where nothing is drawn.
+/// Only an edge of ink counts as a right edge, the row's own or another's: the end of trailing
+/// blanks is where nothing is drawn.
 ///
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
@@ -524,6 +524,10 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left
         return false;
     }
     let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
+    // A row that ends in blanks has no right edge the reader sees: it is not set from one.
+    if row.text.ends_with(char::is_whitespace) {
+        return false;
+    }
     let tol = row.size.abs().clamp(0.5, 4.0);
     let (left, right) = (b.rect[0], b.rect[2]);
     if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() || !left_margin.is_finite() {
@@ -546,11 +550,48 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left
         if (other.rect[2] - right).abs() <= tol && !other.text.ends_with(char::is_whitespace) {
             right_aligned = true;
         }
-        if (other.rect[0] - left).abs() <= tol && !other.text.starts_with(char::is_whitespace) {
+        // A left edge counts with its blanks: rows that begin with the same blanks at one spot
+        // are a column set from the left, as a print driver indents a statement's descriptions.
+        if (other.rect[0] - left).abs() <= tol {
             left_aligned = true;
         }
     }
     right_aligned && !left_aligned
+}
+
+/// `style` with a single range that covers all of `draft` and sets only what a paragraph's style
+/// can (a face, a size, a colour, an underline, spacing, scale) moved onto the paragraph.
+///
+/// The editor sends formatting picked with all of the text selected as such a range. It asks for
+/// what the same formatting asked of the paragraph does, and is laid out the same way: a row set
+/// against a right edge keeps that edge ([`right_anchored_row`]), which rows of ranges, grown
+/// from their left edge, don't.
+fn whole_range_as_paragraph<'a>(draft: &str, style: &'a BlockStyle) -> std::borrow::Cow<'a, BlockStyle> {
+    let [range] = style.ranges.as_slice() else { return std::borrow::Cow::Borrowed(style) };
+    let whole = range.range == (0..draft.len()) && !draft.is_empty();
+    // What only a range can say stays a range: a slant or weight without a family, a font resource, a rise.
+    let plain = range.bold.is_none() && range.italic.is_none() && range.resource.is_none() && range.rise.is_none();
+    // Nothing the paragraph already sets is overridden by the move.
+    let free = style.resource.is_none()
+        && style.bold.is_none()
+        && (range.family.is_none() || style.family.is_none())
+        && (range.size.is_none() || style.size.is_none())
+        && (range.color.is_none() || style.color.is_none())
+        && (range.underline.is_none() || style.underline.is_none())
+        && (range.char_spacing.is_none() || style.char_spacing.is_none())
+        && (range.scale.is_none() || style.scale.is_none());
+    if !(whole && plain && free) {
+        return std::borrow::Cow::Borrowed(style);
+    }
+    let mut own = style.clone();
+    let range = own.ranges.remove(0);
+    own.family = range.family.or(own.family);
+    own.size = range.size.or(own.size);
+    own.color = range.color.or(own.color);
+    own.underline = range.underline.or(own.underline);
+    own.char_spacing = range.char_spacing.or(own.char_spacing);
+    own.scale = range.scale.or(own.scale);
+    std::borrow::Cow::Owned(own)
 }
 
 /// Where a paragraph sits on its page, for choosing the width it is laid out in.
@@ -1194,6 +1235,7 @@ pub(crate) fn rewrite_block_from(
     if b.invisible {
         crate::check_on_top(doc, &p)?;
     }
+    let style = &*whole_range_as_paragraph(text.unwrap_or(&b.editor_text), style);
     // Bold or italic asked of text in a print driver's bitmap font is the page's own font of that
     // face, when it has one that can draw the text.
     let style = &*page_bitmap_faces(doc, page, &b, &lines, text.unwrap_or(&b.editor_text), style);

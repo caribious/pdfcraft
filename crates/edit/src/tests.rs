@@ -9042,6 +9042,65 @@ fn a_row_ending_where_another_rows_trailing_blanks_do_is_not_right_aligned() {
     assert!((line.rect[2] - right).abs() < 0.5, "the shorter row ends where it did ({right}): {:?}", line.rect);
 }
 
+/// A column of rows that each begin with blanks and are padded with blanks to a fixed width, as a
+/// print driver writes the descriptions of a statement, is a column aligned on the left: the
+/// rows start at one spot. A row of it whose blanks happen to end where some other text ends is
+/// not right-aligned for that. It has no right edge a reader sees, and it starts where its
+/// neighbours do. Retyped, it stays where it starts.
+#[test]
+fn a_row_padded_with_blanks_in_a_column_of_such_rows_is_not_right_aligned() {
+    let page = |x: f64| {
+        text_page(&format!(
+            "BT /F1 12 Tf 126 700 Td (   Merchant Deposit Debit        ) Tj ET BT /F1 12 Tf 126 500 Td (   Credit Card Fees              ) Tj ET BT /F1 12 Tf {x} 300 Td (Total) Tj ET"
+        ))
+    };
+    let measured = text::text_lines(&page(400.0), 0).unwrap();
+    let (row, total) = (measured[0].rect, measured[2].rect);
+    // "Total" ends exactly where the first row's trailing blanks do.
+    let mut doc = page(row[2] - (total[2] - total[0]));
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.contains("Merchant")).unwrap();
+    text::replace_block(&mut doc, 0, block, "   Bank charge                   ").unwrap();
+    let doc = reopen(&doc);
+    let line = text::text_lines(&doc, 0).unwrap().into_iter().find(|l| l.text.contains("Bank charge")).unwrap();
+    assert!((line.rect[0] - 126.0).abs() < 0.5, "the row starts where it did (126): {:?}", line.rect);
+}
+
+/// A face chosen with all of a row selected is a face for the row: the editor sends it as one
+/// range over the whole text, and it is laid out as the same face asked of the paragraph is. A
+/// row set against a right edge with leading blanks, as a print driver aligns a column, keeps
+/// that edge in the new face, whose blanks are narrower; as a range it kept its left edge and
+/// its text ended short of the column.
+#[test]
+fn a_face_for_all_of_a_right_aligned_row_keeps_its_right_edge() {
+    let page = |x: f64| text_page(&format!("BT /F1 12 Tf 300 700 Td (Northwind Bank) Tj ET BT /F1 12 Tf {x} 650 Td (          Tel 555) Tj ET"));
+    let measured = text::text_lines(&page(100.0), 0).unwrap();
+    let right = measured[0].rect[2];
+    let doc = page(right - (measured[1].rect[2] - measured[1].rect[0]));
+    let block = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.contains("Tel")).unwrap();
+    let len = text::text_blocks(&doc, 0).unwrap()[block].editor_text.len();
+    let times = Some((added::Family::Times, false, false));
+    let whole = text::RangeStyle {
+        range: 0..len,
+        family: times,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    for style in [text::BlockStyle { family: times, ..Default::default() }, text::BlockStyle { ranges: vec![whole], ..Default::default() }] {
+        let mut doc = doc.clone();
+        text::rewrite_block(&mut doc, 0, block, None, &style).unwrap();
+        let line = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().find(|l| l.text.contains("Tel")).unwrap();
+        assert_eq!(line.base_font, "Times-Roman");
+        assert!((line.rect[2] - right).abs() < 0.5, "ends where it did ({right}), ranges {}: {:?}", style.ranges.len(), line.rect);
+    }
+}
+
 /// A bank statement from an AFP print driver draws each amount twice: a white copy, then the
 /// black one on top. Only the copy on top is a paragraph to click, so the text typed over it is
 /// drawn in the ink the reader sees, not white on white.

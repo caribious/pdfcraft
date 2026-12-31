@@ -129,7 +129,7 @@ def main():
             lead = len(text) - len(text.lstrip(" "))
             x0 = x + font.width(text[:lead])
             x1 = x0 + font.width(text.strip(" "))
-            layout[key] = {"text": text, "at": [round((x0 + x1) / 2, 1), round(PAGE[1] - y - font.points * 0.3, 1)], "x": [round(x0, 1), round(x1, 1)]}
+            layout[key] = {"text": text, "at": [round((x0 + x1) / 2, 1), round(PAGE[1] - y - font.points * 0.3, 1)], "x": [round(x0, 1), round(x1, 1)], "left": round(x, 1)}
 
     def right(key, font, text, edge, y, pad=40, **kw):
         """Right-aligned the driver's way: leading blanks up to a fixed number of characters."""
@@ -141,9 +141,9 @@ def main():
 
     # The bank, top right; the customer, left: fixed-width rows padded with blanks.
     right("bank", regular, "Northwind Bank N.V.", 583, 742)
-    right(None, regular, "Harbour Road 15", 583, 730)
+    right("road", regular, "Harbour Road 15", 583, 730)
     right("contact", small, "How to Contact us:", 583, 684, pad=18)
-    right(None, regular, "Tel.No. (+000) 5550100", 583, 660)
+    right("tel", regular, "Tel.No. (+000) 5550100", 583, 660)
     left("name", regular, "CONTOSO TRADING BV", 83, 640)
     left("street", regular, "KAYA EXAMPLE 49", 83, 628)
     left("city", regular, "SPRINGFIELD", 83, 616)
@@ -158,17 +158,26 @@ def main():
     show("summary1", bold_small, "STATEMENT ", 280, 532)
     show("summary2", bold_small, "SUMMARY", 280 + bold_small.width("STATEMENT "), 532)
     ops.append("0.5 w 55 524 502 -84 re S 55 500 m 557 500 l S 306 524 m 306 440 l S")
+    # The amounts end where the blanks of the transaction's description do (below): an edge of
+    # ink at the spot where a padded row has none, as on the statement this is made after.
+    description = "   Merchant Deposit Credit".ljust(40)
+    edge = 126 + regular.width(description)
     rows = [("opening", "Opening Balance", "47,916.30", 508), ("debits", "Debits", "-385,204.17", 484), ("credits", "Credits", "362,740.58", 464)]
     for key, label, amount, y in rows:
-        show(None, small, " " + label, 55, y)
+        show("label_" + key, small, " " + label, 55, y)
         padded = amount.rjust(20)
-        x = 295 - regular.width(padded)
+        x = edge - regular.width(padded)
         show(None, regular, padded, x, y, color="1 1 1 rg")  # the white copy underneath
         show(key, regular2, padded, x, y)  # the black one on top, in the font's second copy
     # The transactions: a bold heading and two rows.
     show("detail", bold, "TRANSACTION DETAIL", 58, 400)
     ops.append("1 w 55 394 m 557 394 l S")
-    left(None, regular, "2005 2005   Merchant Deposit Credit", 61, 376, pad=48)
+    # A transaction as the driver writes it: each cell a row of its own, the description indented
+    # with blanks and padded with them to forty characters, one row under the other.
+    show("date", regular, "2005", 61, 376)
+    show(None, regular, "2005", 97, 376)
+    show("desc", regular, description, 126, 376)
+    show("ref", regular, "   480216      -Credit Card Settlement".ljust(40), 126, 364)
     right("credit", regular2, "18,926.35 CR", 471, 376, pad=21)
 
     pdf = Pdf()
