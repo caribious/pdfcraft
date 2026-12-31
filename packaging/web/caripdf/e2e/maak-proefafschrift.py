@@ -9,13 +9,14 @@ Wat het bestand nabootst:
     /FontMatrix, getoond met `0.24 Tf` (72/300);
   * /Differences en /Widths noemen de hele codepagina, /CharProcs alleen de tekens die op de
     pagina voorkomen (een code zonder plaatje tekent niets);
-  * geen /BaseFont en geen /FontDescriptor: vet zit alleen in de AFP-naam (C0A075.. tegenover
-    C0A055..);
+  * geen /BaseFont en geen /FontDescriptor: vet en familie zitten alleen in de AFP-naam
+    (C0A075.. is het vet van C0A055..; C0T.. is de schreefletter, C0D0GT.. de vaste breedte);
   * bedragen staan er twee keer: een witte kopie in het ene lettertype, de zwarte erboven in
     een tweede kopie van dat lettertype;
   * rechts uitlijnen gaat met voorloopspaties, regels eindigen op vaste breedte met spaties.
 
-De letterplaatjes komen uit assets/fonts/standard (Sans.otf, SansBold.otf; zie ATTRIBUTION.toml).
+De letterplaatjes komen uit assets/fonts (standard/Sans.otf, SansBold.otf, Serif.otf en
+JetBrainsMono-Regular.ttf; zie ATTRIBUTION.toml).
 De uitvoer is byte voor byte herhaalbaar. De posities die afschrift.mjs aanklikt staan onderaan
 dit bestand in LAYOUT en worden als proefafschrift.json naast de PDF geschreven.
 """
@@ -27,7 +28,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, "../../../.."))
-FONTS = os.path.join(REPO, "assets/fonts/standard")
+FONTS = os.path.join(REPO, "assets/fonts")
 DPI = 300
 TF = 72 / DPI  # 0.24
 PAGE = (612, 792)
@@ -109,11 +110,13 @@ class Pdf:
 
 
 def main():
-    regular = Bitmap("C0A05500_14", "Sans.otf", 10)
-    regular2 = Bitmap("C0A05500_15", "Sans.otf", 10)  # the second copy the black amounts use
-    small = Bitmap("C0A05580_18", "Sans.otf", 8)
-    bold = Bitmap("C0A07500_21", "SansBold.otf", 10)
-    bold_small = Bitmap("C0A07580_19", "SansBold.otf", 8)
+    regular = Bitmap("C0A05500_14", "standard/Sans.otf", 10)
+    regular2 = Bitmap("C0A05500_15", "standard/Sans.otf", 10)  # the second copy the black amounts use
+    small = Bitmap("C0A05580_18", "standard/Sans.otf", 8)
+    bold = Bitmap("C0A07500_21", "standard/SansBold.otf", 10)
+    bold_small = Bitmap("C0A07580_19", "standard/SansBold.otf", 8)
+    serif = Bitmap("C0T05580_22", "standard/Serif.otf", 8)
+    mono = Bitmap("C0D0GT10_13", "JetBrainsMono-Regular.ttf", 6)
 
     ops, layout = [], {}
 
@@ -146,6 +149,10 @@ def main():
     left("city", regular, "SPRINGFIELD", 83, 616)
     left("island", regular, "LAKELAND, EAST AND WEST ISLAND", 83, 604)
     right("account", regular, "Day to Day Business Account", 583, 604)
+    # A notice in the serif face, and the job line in the fixed-pitch one.
+    # (Not as wide as the address rows: a row that ends where another does reads as right-aligned.)
+    show("notice", serif, "Please notify the Bank in writing of any errors.", 97, 568)
+    show("job", mono, "JOB1 HRI 0014-31-000 000097", 58, 422)  # in view without scrolling: the test clicks it
     # The summary: a bold heading in two pieces, labels in the small face, amounts drawn twice.
     show("summary1", bold_small, "STATEMENT ", 280, 532)
     show("summary2", bold_small, "SUMMARY", 280 + bold_small.width("STATEMENT "), 532)
@@ -165,7 +172,7 @@ def main():
 
     pdf = Pdf()
     fonts = {}
-    for font in (regular, regular2, small, bold, bold_small):
+    for font in (regular, regular2, small, bold, bold_small, serif, mono):
         procs, box = {}, [0, 0, 0, 0]
         for ch in sorted(font.used | {" "}):
             _, b, stream = font.glyph(ch)

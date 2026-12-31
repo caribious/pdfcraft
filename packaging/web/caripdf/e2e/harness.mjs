@@ -157,11 +157,15 @@ export async function start(fixture) {
     // Watch the download folder itself: Chrome's progress events don't always come.
     const seen = new Set(existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []);
     await api("ui.command", { id: cmd });
+    // Chrome writes to a temporary file (a dot name, or .crdownload) and renames it when the
+    // download is whole: only a file that is still there, the same size, a moment later is it.
     const guid = await until(`${label}'s download`, async () => {
-      const fresh = (existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []).filter((f) => !seen.has(f) && !f.endsWith(".crdownload"));
-      return fresh.length && statSync(join(DOWNLOADS, fresh[0])).size > 0 && fresh[0];
+      const fresh = (existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []).filter((f) => !seen.has(f) && !f.startsWith(".") && !f.endsWith(".crdownload"));
+      if (!fresh.length) return false;
+      const size = statSync(join(DOWNLOADS, fresh[0])).size;
+      await sleep(300);
+      return size > 0 && existsSync(join(DOWNLOADS, fresh[0])) && statSync(join(DOWNLOADS, fresh[0])).size === size && fresh[0];
     }, 30000);
-    await sleep(300);
     return join(DOWNLOADS, guid);
   };
   /// Ends the run: the console check, the tally, and the exit code.

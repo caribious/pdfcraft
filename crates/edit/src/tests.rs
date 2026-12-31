@@ -8786,6 +8786,20 @@ fn text_standing_in_for_a_bold_bitmap_font_is_bold() {
     assert!(!text::text_lines(&reopen(&doc), 0).unwrap()[0].bold);
 }
 
+/// The stand-in for a bitmap font is in the family its coded font name says: Sonoran Serif is
+/// retyped in Times, a fixed-pitch Gothic face in Courier. Set in Helvetica, one retyped row of
+/// a serif statement stood out from every row around it.
+#[test]
+fn text_standing_in_for_a_bitmap_font_is_in_its_family() {
+    for (name, face) in [("C0T05500_14", "Times-Roman"), ("C0T07500_21", "Times-Bold"), ("C0D0GT10_13", "Courier"), ("C0A05500_14", "Helvetica")] {
+        let mut doc = bitmap_type3_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET", name);
+        text::replace_block(&mut doc, 0, 0, "AB").unwrap();
+        let doc = reopen(&doc);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!(lines.iter().map(|l| l.base_font.as_str()).collect::<Vec<_>>(), [face], "{name}");
+    }
+}
+
 /// A word made bold inside a line in a bitmap font is drawn in a standard face at the size the
 /// line looks. At the line's own `0.24 Tf` the word was a quarter of a point high: making a word
 /// bold made it vanish.

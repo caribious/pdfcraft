@@ -1096,24 +1096,28 @@ fn be(b: &[u8]) -> u32 {
     b.iter().fold(0u32, |a, x| (a << 8) | u32::from(*x))
 }
 
-/// The weight and slant in the AFP coded font name of a Sonoran face, as a print driver carries it
-/// into the PDF (`C0A07500_21`): `C0`, the family (`A` sans serif, `T` serif), the slant (`0`
-/// upright, `1` italic), the weight (`5` medium, `7` bold), `5`, then two characters of size.
-/// `None` for any other name. `C0A055…` is the roman medium, `C0A075…` its bold, `C0T175…` the
-/// serif bold italic.
-fn afp_style(name: &[u8]) -> Option<(bool, bool)> {
-    let [b'C', b'0', b'A' | b'T', slant, weight, b'5', _, _, ..] = name else { return None };
-    let italic = match slant {
-        b'0' => false,
-        b'1' => true,
+/// The face an AFP coded font name stands for, in words, as a print driver carries the name into
+/// the PDF (`C0A07500_21`): its bitmap fonts have no `/BaseFont` and no descriptor, so the name is
+/// all that says what the reader is looking at. `None` for any other name.
+///
+/// - Sonoran: `C0`, the family (`A` sans serif, `T` serif), the slant (`0` upright, `1` italic),
+///   the weight (`5` medium, `7` bold), `5`, then two characters of size. `C0A055…` is the roman
+///   medium, `C0A075…` its bold, `C0T175…` the serif bold italic.
+/// - Fixed pitch: `C0D0G` (Gothic) or `C0S0C` (Courier), then `T`/`R` upright, `B` bold, `I`
+///   italic, then the pitch.
+///
+/// The words are ones [`style_from_name`] and the editor's family guess read: "Serif" is set in
+/// Times, "Mono" and "Courier" in Courier, the rest in Helvetica.
+fn afp_face(name: &[u8]) -> Option<String> {
+    let (family, bold, italic) = match name {
+        [b'C', b'0', family @ (b'A' | b'T'), slant @ (b'0' | b'1'), weight @ (b'5' | b'7'), b'5', _, _, ..] => {
+            (if *family == b'A' { "Sonoran Sans Serif" } else { "Sonoran Serif" }, *weight == b'7', *slant == b'1')
+        }
+        [b'C', b'0', b'D', b'0', b'G', style @ (b'T' | b'B' | b'I'), _, _, ..] => ("Gothic Text Mono", *style == b'B', *style == b'I'),
+        [b'C', b'0', b'S', b'0', b'C', style @ (b'R' | b'B' | b'I'), _, _, ..] => ("Courier", *style == b'B', *style == b'I'),
         _ => return None,
     };
-    let bold = match weight {
-        b'5' => false,
-        b'7' => true,
-        _ => return None,
-    };
-    Some((bold, italic))
+    Some(format!("{family}{}{}", if bold { " Bold" } else { "" }, if italic { " Italic" } else { "" }))
 }
 
 fn style_from_name(name: &str) -> (bool, bool) {
@@ -1165,6 +1169,8 @@ pub fn base_font_name(doc: &Document, font: &Dict) -> String {
                 .flatten()
                 .and_then(|d| d.name(b"FontName").map(|name| String::from_utf8_lossy(name).into_owned()))
         })
+        // A print driver's bitmap font has neither: its AFP coded font name says what it is.
+        .or_else(|| font.name(b"Name").filter(|_| font.name(b"Subtype") == Some(b"Type3")).and_then(afp_face))
         .unwrap_or_default()
 }
 
@@ -1274,11 +1280,6 @@ impl Metrics {
         let base = base_font_name(doc, font);
         m.subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
         let (bold, italic) = style_from_name(&base);
-        // A print driver's bitmap font has no base font name: its AFP coded font name says.
-        let (bold, italic) = match font.name(b"Name").filter(|_| base.is_empty() && font.name(b"Subtype") == Some(b"Type3")) {
-            Some(name) => afp_style(name).unwrap_or((bold, italic)),
-            None => (bold, italic),
-        };
         m.bold |= bold;
         m.italic |= italic;
         m.slanted |= italic;

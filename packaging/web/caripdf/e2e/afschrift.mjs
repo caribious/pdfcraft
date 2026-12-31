@@ -12,7 +12,8 @@
 //   * a letter the font has no glyph for was written anyway and left a gap;
 //   * a click on an amount took the white copy, and the text typed was white on white;
 //   * the stand-in face was set at 0.24 points, so the row seemed deleted; the field typed at 1 px;
-//   * a retyped bold heading came back regular, and a word made bold vanished.
+//   * a retyped bold heading came back regular, and a word made bold vanished;
+//   * a row in the serif or the fixed-pitch face was retyped in Helvetica.
 // E2E_DIST=dir serves another build than dist/web (an older one, to see the test fail on it).
 // Each step prints ✓ or ✗; a failure saves a screenshot in the output folder. Exit 1 on any ✗.
 import { execFileSync } from "node:child_process";
@@ -24,7 +25,7 @@ const FIXTURE = join(HERE, "proefafschrift.pdf");
 const { page: PAGE, rows: ROWS } = JSON.parse(readFileSync(join(HERE, "proefafschrift.json"), "utf8"));
 
 async function main() {
-  const { api, input, state, until, shot, step, open, download, finish } = await start(FIXTURE);
+  const { js, api, input, state, until, shot, step, open, download, finish } = await start(FIXTURE);
 
   // Where a point of the page (from its top left) is on screen.
   const at = async ([x, y]) => {
@@ -37,7 +38,11 @@ async function main() {
   const closeField = async () => { await input("ui.click", await offPage()); await until("the field to close", async () => !(await openField()), 5000); await sleep(600); };
   /// Clicks the row `name` of the statement and checks that its own text is what opens.
   const openRow = async (name) => {
-    await input("ui.click", await at(ROWS[name].at)); await sleep(700);
+    const p = await at(ROWS[name].at);
+    // A click below the window would land on nothing, or on whatever is there after a scroll.
+    const { height } = await js("return { height: window.innerHeight };");
+    if (p.y > height - 40) throw new Error(`"${name}" is below the window (${Math.round(p.y)} of ${height}): move it up in maak-proefafschrift.py`);
+    await input("ui.click", p); await sleep(700);
     const value = (await openField())?.value;
     check(`a click on "${ROWS[name].text.trim()}" opens that row`, value === ROWS[name].text, JSON.stringify(value));
   };
@@ -89,6 +94,12 @@ async function main() {
     await openRow("detail"); await retype("TRANSACTION OVERVIEW"); await closeField();
   });
 
+  // 3b. The stand-in is in the family the bitmap font's name says.
+  await step("retype a serif row and a fixed-pitch row", async () => {
+    await openRow("notice"); await retype("Queries? Mail the Bank quickly."); await closeField();
+    await openRow("job"); await retype("JOB2 XYZ 0015-32-000"); await closeField();
+  });
+
   // 4. Bold: a whole row, a word in a row, and a word in a row aligned to the right with blanks.
   await step("make a row bold", async () => {
     await openRow("city"); await key("A", { command: true }); await sleep(200);
@@ -114,6 +125,7 @@ async function main() {
     check("the amount is saved once, the old one gone", count("47,916.99") === 1 && count("47,916.30") === 0, `${count("47,916.99")} new, ${count("47,916.30")} old`);
     check("the amounts left alone are still there once", count("-385,204.17") === 1 && count("362,740.58") === 1);
     check("the label and the heading are saved", count("Reach us quickly:") === 1 && count("TRANSACTION OVERVIEW") === 1 && count("TRANSACTION DETAIL") === 0);
+    check("the serif and fixed-pitch rows are saved", count("Queries? Mail the Bank quickly.") === 1 && count("JOB2 XYZ 0015-32-000") === 1);
     const lines = cli([{ tool: "doc_open", args: { path: file } }, { tool: "text_lines", args: { doc: 1, page: 1 } }]).steps[1].result[0].lines;
     const of = (t) => lines.filter((l) => l.text.includes(t));
     const one = (t) => of(t)[0];
@@ -123,6 +135,10 @@ async function main() {
     // Stand-in text is the 10 points the bitmap font looks (8 for the small face), not its 0.24 Tf.
     check("the retyped row is as large as it was", of("ZAQ").length === 1 && Math.abs(size(one("ZAQ")) - 10) < 0.6, say(of("ZAQ")));
     check("the retyped label is as large as it was", of("Reach").length === 1 && Math.abs(size(one("Reach")) - 8) < 0.6, say(of("Reach")));
+    check("the retyped serif row is in a serif face", of("Queries").length === 1 && /^Times/.test(one("Queries").font) && Math.abs(size(one("Queries")) - 8) < 0.6, say(of("Queries")));
+    check("the retyped serif row starts where it did", Math.abs((one("Queries")?.rect[0] ?? 0) - ROWS.notice.x[0]) < 1.5, JSON.stringify(one("Queries")?.rect));
+    check("the retyped fixed-pitch row is in a fixed-pitch face", of("JOB2").length === 1 && /^Courier/.test(one("JOB2").font) && Math.abs(size(one("JOB2")) - 6) < 0.6, say(of("JOB2")));
+    check("the retyped sans rows stay sans", /^Helvetica$/.test(one("ZAQ")?.font) && /^Helvetica$/.test(one("Reach")?.font));
     check("the retyped heading is still bold", of("OVERVIEW").length > 0 && of("OVERVIEW").every(isBold), say(of("OVERVIEW")));
     check("the row made bold is bold", of("SPRINGFIELD").length > 0 && of("SPRINGFIELD").every(isBold) && Math.abs(size(one("SPRINGFIELD")) - 10) < 0.6, say(of("SPRINGFIELD")));
     check("the row above it is not", of("ZAQ").every((l) => !isBold(l)));

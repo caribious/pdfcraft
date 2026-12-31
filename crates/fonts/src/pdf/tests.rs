@@ -2471,6 +2471,34 @@ fn an_afp_coded_font_name_gives_a_type3_font_its_weight_and_slant() {
     assert_eq!(style("C0A07500_21", "TrueType"), (false, false));
 }
 
+/// The same coded font name says the family: `A` is IBM's Sonoran Sans Serif, `T` its Sonoran
+/// Serif, `C0D0G…` the fixed-pitch Gothic faces and `C0S0C…` Courier. The name the font is known
+/// by says so in words, so a stand-in is picked in the family the reader sees.
+#[test]
+fn an_afp_coded_font_name_gives_a_type3_font_its_family() {
+    let named = |name: &str, subtype: &str| {
+        let mut doc = Document::new_empty();
+        let f = font(&mut doc, vec![("Subtype", Object::name(subtype)), ("Name", Object::name(name))]);
+        let m = Metrics::from_dict(&doc, &f);
+        assert_eq!(m.base_font, base_font_name(&doc, &f));
+        (m.base_font, m.bold, m.italic)
+    };
+    assert_eq!(named("C0A05500_14", "Type3"), ("Sonoran Sans Serif".to_owned(), false, false));
+    assert_eq!(named("C0A07580_19", "Type3"), ("Sonoran Sans Serif Bold".to_owned(), true, false));
+    assert_eq!(named("C0T05500", "Type3"), ("Sonoran Serif".to_owned(), false, false));
+    assert_eq!(named("C0T17500", "Type3"), ("Sonoran Serif Bold Italic".to_owned(), true, true));
+    assert_eq!(named("C0D0GT18_13", "Type3"), ("Gothic Text Mono".to_owned(), false, false));
+    assert_eq!(named("C0D0GB10", "Type3"), ("Gothic Text Mono Bold".to_owned(), true, false));
+    assert_eq!(named("C0D0GI12", "Type3"), ("Gothic Text Mono Italic".to_owned(), false, true));
+    assert_eq!(named("C0S0CR10", "Type3"), ("Courier".to_owned(), false, false));
+    assert_eq!(named("C0S0CB10", "Type3"), ("Courier Bold".to_owned(), true, false));
+    assert_eq!(named("C0S0CI10", "Type3"), ("Courier Italic".to_owned(), false, true));
+    // A name that is no coded font name of these families, and any other kind of font, is left unnamed.
+    for (name, subtype) in [("C01028_16", "Type3"), ("F7", "Type3"), ("C0X05500", "Type3"), ("C0T05500", "TrueType")] {
+        assert_eq!(named(name, subtype), (String::new(), false, false), "{name} {subtype}");
+    }
+}
+
 /// An sfnt holding only a Macintosh Roman (1, 0) format 6 cmap over codes 0..=255.
 fn mac_roman_only_sfnt(entries: &[(u8, u16)]) -> Vec<u8> {
     sfnt_with_cmaps(&[(1, 0, mac_format6(entries))])
