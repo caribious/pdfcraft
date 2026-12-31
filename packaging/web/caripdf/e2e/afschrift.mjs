@@ -63,6 +63,22 @@ async function main() {
     await input("ui.click", { x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 }); await sleep(700);
   };
 
+  const clickButton = async (label) => {
+    const found = ((await api("ui.inspect", { query: label })).widgets || []).filter((w) => w.rect && w.role === "Button" && w.label === label);
+    if (!check(`the ${label} button is on screen`, found.length > 0)) return;
+    const r = found[0].rect;
+    await input("ui.click", { x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 }); await sleep(700);
+  };
+  /// Types `points` in the Font size field of the Format text panel, for the selection.
+  const setSize = async (points) => {
+    const field = ((await api("ui.inspect", { query: "Font size" })).widgets || []).find((w) => w.rect && w.role === "SpinButton");
+    if (!check("the Font size field is on screen", !!field, JSON.stringify(field))) return;
+    await input("ui.click", { x: field.rect[0] + 30, y: (field.rect[1] + field.rect[3]) / 2 }); await sleep(400);
+    await key("A", { command: true }); await input("ui.type", { text: String(points) }); await key("Enter"); await sleep(700);
+    const now = ((await api("ui.inspect", { query: "Font size" })).widgets || []).find((w) => w.role === "SpinButton");
+    check(`the Font size field shows ${points}`, parseFloat(String(now?.value).replace(",", ".")) === points, JSON.stringify(now?.value));
+  };
+
   await step("open the statement", async () => {
     const st = await open();
     check("the statement opens", st.documents.length === 1, st.documents[0].name);
@@ -114,6 +130,16 @@ async function main() {
     await openRow("account"); await selectWord("account", "Business");
     await clickBold(); await closeField();
   });
+  // 4b. A size and a superscript on one word: in points as they look, though the row's own
+  // font is set at 0.24 Tf. Passed on as that font's Tf operand, 6 points were 250 points high.
+  await step("make one word smaller", async () => {
+    await openRow("name"); await selectWord("name", "TRADING");
+    await setSize(6); await shot("3b-word-smaller"); await closeField();
+  });
+  await step("make one word superscript", async () => {
+    await openRow("credit"); await selectWord("credit", "CR");
+    await clickButton("Superscript"); await closeField();
+  });
   await shot("4-after");
 
   // 5. The saved PDF holds the edits, drawn so a reader sees them.
@@ -156,6 +182,16 @@ async function main() {
         && Math.abs(b.rect[3] - a.rect[3]) < 2 && b.rect[2] <= w[0].rect[0] + 1 && w[0].rect[2] <= a.rect[0] + 1;
       check(`the words around "${word}" stay on its row, either side`, !!ok, say([b, ...w, a].filter(Boolean)) + " " + JSON.stringify([b, ...w, a].filter(Boolean).map((l) => l.rect)));
     }
+    // The row's font draws 10.33 points at 0.24 Tf: 6 points is 0.24 × 6 / 10.33.
+    const scale = 0.24 / 10.33;
+    const small = of("TRADING");
+    check('"TRADING" alone is 6 points, in the row\'s own font', small.length === 1 && small[0].text.trim() === "TRADING" && small[0].font === "Sonoran Sans Serif" && Math.abs(size(small[0]) / scale - 6) < 0.2, say(small));
+    check("the words around it keep their size", [one("CONTOSO"), one("BV")].every((l) => l && Math.abs(size(l) - 0.24) < 0.001), say([one("CONTOSO"), one("BV")].filter(Boolean)));
+    // Boxes are [left, top, right, bottom] from the top of the page: raised is a smaller bottom.
+    const [amount, raised] = [one("18,926.35"), one("CR")];
+    const shownSize = raised ? size(raised) / scale : 0;
+    check('"CR" is superscript: smaller, in the row\'s own font', !!raised && raised.text.trim() === "CR" && raised.font === "Sonoran Sans Serif" && shownSize > 4 && shownSize < 8.5, say([raised].filter(Boolean)) + ` ≈ ${shownSize.toFixed(1)} pt`);
+    check('"CR" is raised above its row, by a few points', !!raised && !!amount && amount.rect[3] - raised.rect[3] > 1.5 && amount.rect[3] - raised.rect[3] < 7 && raised.rect[0] >= amount.rect[2] - 1, JSON.stringify([amount?.rect, raised?.rect]));
     execFileSync(CLI, ["render", file, "--page", "1", "--dpi", "110", "--out", join(OUT, "saved.png")]);
   });
 

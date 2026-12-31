@@ -328,12 +328,13 @@ impl<'a> Runs<'a> {
     /// it sits on the baseline, else that of the nearest run before it on the baseline (after it,
     /// when none is before), else its size undone by the size ratio.
     fn around(self, at: usize, line: &TextLine, plain: &[(usize, f64)]) -> f64 {
+        // Sizes are in points as the text looks ([`TextLine::shown_size`]), as a range's size is.
         if Script::of_rise(line.rise()).is_none() {
-            return line.size;
+            return line.shown_size();
         }
         let before = plain.iter().rev().find(|(start, _)| *start < at);
         let after = plain.iter().find(|(start, _)| *start >= at);
-        before.or(after).map_or(line.size / self.ratios.size, |(_, size)| *size)
+        before.or(after).map_or(line.shown_size() / self.ratios.size, |(_, size)| *size)
     }
 
     /// Where each run of text on the baseline with a usable size starts, and that size, in order:
@@ -342,7 +343,7 @@ impl<'a> Runs<'a> {
         let plain = |(bytes, l): &(Range<usize>, usize)| {
             let l = self.lines.get(*l)?;
             let usable = Script::of_rise(l.rise()).is_none() && l.size.is_finite() && l.size > 0.0;
-            (usable && self.text.get(bytes.clone()).is_some_and(|t| !t.trim().is_empty())).then_some((bytes.start, l.size))
+            (usable && self.text.get(bytes.clone()).is_some_and(|t| !t.trim().is_empty())).then_some((bytes.start, l.shown_size()))
         };
         self.spans.iter().filter_map(plain).collect()
     }
@@ -529,13 +530,19 @@ mod tests {
 
     /// One page of Helvetica drawing `content`: its first paragraph and the page's text lines.
     fn paragraph(content: &str) -> (TextBlock, Vec<TextLine>) {
-        let objs = [
+        paragraph_in(content, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", &[])
+    }
+
+    /// [`paragraph`] in the font object `font` (object 5), with `more` objects after it (6 on).
+    fn paragraph_in(content: &str, font: &str, more: &[&str]) -> (TextBlock, Vec<TextLine>) {
+        let mut objs = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
             format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+            font.to_string(),
         ];
+        objs.extend(more.iter().map(|o| (*o).to_string()));
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {
@@ -600,6 +607,25 @@ mod tests {
         let ranges = Runs::of(&block, &lines).rise_ranges(None, Script::Super);
         assert_eq!(ranges.len(), 1, "one range, not one per word");
         assert_eq!(ranges.first().map(|r| r.range.clone()), Some(0..block.editor_text.trim_end().len()));
+    }
+
+    /// Text in a print driver's bitmap font is shown at `0.24 Tf` and looks 10 points: the sizes
+    /// of a raised run are in points as they look, as every size a range asks for is. From the
+    /// operand, a superscript was asked for at a seventh of a point, and vanished.
+    #[test]
+    fn rise_ranges_in_a_bitmap_font_are_in_the_points_the_text_looks() {
+        let font = format!(
+            "<< /Type /Font /Subtype /Type3 /Name /C0A05500_14 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 28 30] /FirstChar 32 /LastChar 66 /Widths [14 {} 28 28] /Encoding << /Differences [32 /space 65 /A /B] >> /CharProcs << /A 6 0 R /space 7 0 R >> >>",
+            "0 ".repeat(32)
+        );
+        let glyph = "<< /Length 32 >>\nstream\n28 0 0 0 28 30 d1 0 0 28 30 re f\nendstream";
+        let blank = "<< /Length 15 >>\nstream\n14 0 0 0 0 0 d1\nendstream";
+        let (block, lines) = paragraph_in("BT /F1 0.24 Tf 72 700 Td (AA AA) Tj ET", &font, &[glyph, blank]);
+        let ratios = ScriptRatios::default();
+        let ranges = Runs::of(&block, &lines).rise_ranges(Some(&(3..5)), Script::Super);
+        assert_eq!(ranges.len(), 1, "{ranges:?}");
+        let (size, rise) = (ranges[0].size.unwrap(), ranges[0].rise.unwrap());
+        assert!((size - 10.0 * ratios.size).abs() < 0.01 && (rise - 10.0 * ratios.superscript_rise).abs() < 0.01, "{ranges:?}");
     }
 
     /// Plain text is drawn smaller, at its size times the size ratio, and moved by the script's
