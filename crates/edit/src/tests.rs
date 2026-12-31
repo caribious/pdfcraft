@@ -8623,6 +8623,42 @@ fn text_standing_in_for_a_bitmap_type3_font_is_as_large_as_that_font_looks() {
     assert!((lines[0].rect[0] - 72.0).abs() < 0.01, "where the paragraph was: {:?}", lines[0].rect);
 }
 
+/// A size asked for in points is a size the reader sees: 20 points for text in a bitmap Type 3
+/// font that looks 10 points doubles it. Written as `20 Tf` in that font, each glyph was 600
+/// points high and covered the page.
+#[test]
+fn a_size_asked_for_in_a_bitmap_type3_font_is_the_size_it_looks() {
+    let mut doc = text_page("BT /T3 0.24 Tf 72 700 Td (AA) Tj ET");
+    let glyph = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"28 0 0 0 28 30 d1 0 0 28 30 re f".to_vec())));
+    let font = doc.add(
+        pdfcraft_cos::parse_indirect(
+            format!(
+                "1 0 obj << /Type /Font /Subtype /Type3 /FontMatrix [1 0 0 1 0 0] /FontBBox [0 0 28 30] /FirstChar 65 /LastChar 65 /Widths [28] /Encoding << /Differences [65 /A] >> /CharProcs << /A {} 0 R >> >> endobj",
+                glyph.num
+            )
+            .as_bytes(),
+            0,
+            &|_| None,
+        )
+        .unwrap()
+        .1,
+    );
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(p, |d| {
+        d.set(
+            b"Resources".to_vec(),
+            Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(Dict::from_iter([(b"T3".to_vec(), Object::Ref(font))])))])),
+        )
+    })
+    .unwrap();
+    text::rewrite_block(&mut doc, 0, 0, None, &text::BlockStyle { size: Some(20.0), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["AA"]);
+    let high = lines[0].rect[3] - lines[0].rect[1];
+    assert!((high - 14.4).abs() < 0.05, "twice the 7.2 points its capitals were, not 600: {high}");
+}
+
 /// A bank statement from an AFP print driver draws each amount twice: a white copy, then the
 /// black one on top. Only the copy on top is a paragraph to click, so the text typed over it is
 /// drawn in the ink the reader sees, not white on white.

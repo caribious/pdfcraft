@@ -1190,8 +1190,15 @@ pub(crate) fn rewrite_block_from(
     let reuse = source.reuse;
     // A stand-in for a bitmap Type 3 font is set at the size that font looks, not at its `Tf`
     // operand ([`Metrics::type3_em`]): Helvetica at `0.24 Tf` is a quarter of a point high.
-    let stand_in = source.metrics.as_ref().filter(|_| !reuse && style.size.is_none() && !needs_type3(&flat)).and_then(Metrics::type3_em);
-    let (size, old_size) = stand_in.map_or((size, old_size), |em| (size * em, old_size * em));
+    // A size asked for is in points as they look too: kept in the bitmap font, its `Tf` operand is
+    // that many points over the font's own scale (`20 Tf` would draw glyphs 600 points high).
+    let bitmap_em = source.metrics.as_ref().filter(|_| !needs_type3(&flat)).and_then(Metrics::type3_em);
+    let (size, old_size) = match (bitmap_em, reuse, style.size.is_some()) {
+        (Some(em), false, false) => (size * em, old_size * em),
+        (Some(em), false, true) => (size, old_size * em),
+        (Some(em), true, true) => (size / em, old_size),
+        _ => (size, old_size),
+    };
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let hebrew = flat.chars().any(crate::bidi::is_hebrew);
