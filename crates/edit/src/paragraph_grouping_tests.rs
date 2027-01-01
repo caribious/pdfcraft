@@ -547,6 +547,80 @@ fn much_longer_text_stays_out_of_the_next_cell() {
     assert!(line.rect[2] < 172.0 && line.size >= 5.0 && line.size < 8.4, "{:?} {}", line.rect, line.size);
 }
 
+/// The text of a column stuck to the next one after an edit: its closing spaces filled the gap, or
+/// the longer text left less than a column's.
+#[test]
+fn an_edited_column_stays_a_column() {
+    let row = |y: i32, name: &str, x: f64, next: &str| format!("BT /F1 10 Tf 72 {y} Td ({name}) Tj ET BT /F1 10 Tf {x} {y} Td ({next}) Tj ET\n");
+    for (names, x, new) in [(["Dates  ", "Rates  ", "Names  "], 112.0, "Datum  "), (["Dates", "Rates", "Names"], 112.0, "Datesss")] {
+        let content: String = names.iter().zip([700, 680, 660]).map(|(name, y)| row(y, name, x, "what it gives")).collect();
+        let mut doc = multi_stream_page(&[&content]);
+        let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().iter().map(|b| b.text.trim().to_owned()).collect::<Vec<_>>();
+        assert_eq!(texts(&doc).len(), 6, "{:?}", texts(&doc));
+        text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+        assert!(texts(&doc).len() == 6 && texts(&doc)[..2] == [new.trim(), "what it gives"], "{:?}", texts(&doc));
+    }
+}
+
+/// Two headings close together were one box: the second ends where the amounts under it do.
+#[test]
+fn a_heading_belongs_to_the_amounts_under_it() {
+    // Helvetica at 10 points: "Total" ends at 200 as the amounts do, 5 points after "Signed by".
+    let row = |y: i32, left: &str, x: f64, right: &str| format!("BT /F1 10 Tf 130 {y} Td ({left}) Tj ET BT /F1 10 Tf {x} {y} Td ({right}) Tj ET\n");
+    let total = 200.0 - 22.23;
+    let content = [
+        format!("BT /F1 10 Tf {} 700 Td (Signed by) Tj ET BT /F1 10 Tf {total} 700 Td (Total) Tj ET\n", total - 5.0 - 44.47),
+        row(680, "Ann", 188.88, "12"),
+        row(660, "Ben", 188.88, "31"),
+        row(640, "Cas", 183.32, "104"),
+    ];
+    let texts: Vec<String> = text::text_blocks(&multi_stream_page(&[&content.concat()]), 0).unwrap().iter().map(|b| b.text.clone()).collect();
+    assert_eq!(texts[..2], ["Signed by", "Total"], "{texts:?}");
+}
+
+/// A heading a little too long for the page went on over the text right under it.
+#[test]
+fn a_heading_too_long_is_set_narrower_over_the_text_under_it() {
+    let rows = |doc: &Document, new: &str| text::text_lines(doc, 0).unwrap().iter().filter(|l| new.contains(l.text.trim())).count();
+    for (under, long, kept) in [(684, 1, true), (640, 1, false), (684, 3, false)] {
+        let mut doc = multi_stream_page(&[&format!("BT /F1 20 Tf 72 700 Td (A heading) Tj ET BT /F1 10 Tf 72 {under} Td (What is under it) Tj ET")]);
+        let new = format!("A heading that is made{} just a little longer than the page it is on", " so very much longer".repeat(long - 1));
+        text::rewrite_block(&mut doc, 0, 0, Some(&new), &text::BlockStyle::default()).unwrap();
+        assert_eq!(rows(&doc, &new) == 1, kept, "{under} {long}: {:?}", text::text_lines(&doc, 0).unwrap());
+    }
+}
+
+/// A browser clips the page to its margins and a spreadsheet clips every cell: what an edit wrote
+/// past that was cut off.
+#[test]
+fn longer_text_stays_where_it_is_shown() {
+    let page = "q 60 60 400 700 re W n BT /F1 12 Tf 72 700 Td (Lunch) Tj ET Q";
+    let cell = "q 70 694 92 18 re W n BT /F1 12 Tf 72 700 Td (Lunch) Tj ET Q";
+    let long = "Lunch on board of the boat with drinks, fruit and dessert, and a stop at the beach on the way back";
+    for color in [None, Some([1.0, 0.0, 0.0])] {
+        for (content, new, right, rows) in [(page, long, 460.0, 2), (cell, "Lunch and dessert", 162.0, 1)] {
+            let mut doc = multi_stream_page(&[content]);
+            let ranges = color.map(|_| text::RangeStyle {
+                range: 0..5,
+                family: None,
+                bold: None,
+                italic: None,
+                resource: None,
+                size: None,
+                color,
+                underline: None,
+                char_spacing: None,
+                scale: None,
+                rise: None,
+            });
+            text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle { ranges: ranges.into_iter().collect(), ..Default::default() }).unwrap();
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            let shown = blocks.iter().map(|b| b.rect[2]).fold(0.0, f64::max);
+            assert!(shown <= right + 0.6 && blocks[0].rows.len() == rows && blocks[0].reflow_text == new, "{new}: {blocks:?}");
+        }
+    }
+}
+
 /// At its smallest it is set narrower still.
 #[test]
 fn text_far_too_long_is_set_narrow_at_its_smallest() {

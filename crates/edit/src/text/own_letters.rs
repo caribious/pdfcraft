@@ -18,7 +18,8 @@ enum Program {
 
 /// The letters of one font of the document, and the faces that fill them up.
 pub(crate) struct OwnLetters {
-    program: Program,
+    /// Of this font, and then of the document's others of the same name.
+    programs: Vec<Program>,
     faces: Vec<&'static EmbeddedFace>,
     serif: bool,
     /// The advance of a space, in em.
@@ -31,17 +32,26 @@ impl OwnLetters {
     /// The letters of `line`'s font, when its program can be read.
     pub(crate) fn of(doc: &Document, fonts: &Dict, line: &TextLine, space: f64) -> Option<Self> {
         let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned())?;
-        let program = match pdfcraft_fonts::pdf::embedded_sfnt(doc, &font) {
-            Some(bytes) => Program::Sfnt(bytes),
-            None => Program::Drawn(pdfcraft_fonts::document_glyphs(doc, &font)?),
+        let program = |font: &Dict| match pdfcraft_fonts::pdf::embedded_sfnt(doc, font) {
+            Some(bytes) => Some(Program::Sfnt(bytes)),
+            None => pdfcraft_fonts::document_glyphs(doc, font).map(Program::Drawn),
         };
+        let mut programs = vec![program(&font)?];
+        // A browser writes one face as several fonts of the same name when its glyphs need more codes than one has.
+        let subset = |name: &str| name.as_bytes().get(6) == Some(&b'+');
+        for (name, other) in fonts.iter().filter(|(name, _)| *name != line.font.as_bytes() && subset(&line.base_font)) {
+            let Some(other) = doc.resolve(other).as_dict().cloned() else { continue };
+            if !name.starts_with(b"PC") && pdfcraft_fonts::pdf::base_font_name(doc, &other) == line.base_font && programs.len() < 8 {
+                programs.extend(program(&other));
+            }
+        }
         let family = source_family(&line.base_font);
         // A typewriter's letters have serifs too.
         let typed = family == crate::added::Family::Courier;
         let serif = typed || family == crate::added::Family::Times;
         let mut faces = vec![pdfcraft_fonts::standard_face(serif, line.bold, line.italic)];
         faces.extend(pdfcraft_fonts::document_latin_fonts(line.bold));
-        let mut own = Self { program, faces, serif, space, pitch: None };
+        let mut own = Self { programs, faces, serif, space, pitch: None };
         if typed {
             own.pitch = "enaiortsdlu0123456789".chars().find_map(|ch| own.own(ch)).map(|glyph| glyph.width);
         }
@@ -62,16 +72,18 @@ impl OwnLetters {
         if ch == ' ' {
             return Some(GlyphOutline { contours: Vec::new(), width: self.space, bbox: [0.0, 0.0, self.space, 0.0] });
         }
-        self.accented(ch).or_else(|| self.stand_in(ch))
+        self.own(ch).or_else(|| self.accented(ch)).or_else(|| self.stand_in(ch))
     }
 
     /// The document's own glyph, when it has ink.
     fn own(&self, ch: char) -> Option<GlyphOutline> {
-        let glyph = match &self.program {
-            Program::Sfnt(bytes) => program_glyph(bytes, ch).ok(),
-            Program::Drawn(glyphs) => glyphs.get(&ch).cloned(),
-        };
-        glyph.filter(|glyph| !glyph.contours.is_empty())
+        self.programs.iter().find_map(|program| {
+            let glyph = match program {
+                Program::Sfnt(bytes) => program_glyph(bytes, ch).ok(),
+                Program::Drawn(glyphs) => glyphs.get(&ch).cloned(),
+            };
+            glyph.filter(|glyph| !glyph.contours.is_empty())
+        })
     }
 
     /// The document's own letter with the accent of another face on it, or under it.
@@ -255,5 +267,8 @@ fn ink(contours: &[Vec<[f64; 2]>]) -> Option<[f64; 4]> {
 /// Whether a text with these characters can be filled up letter by letter: Latin text, whose
 /// letters stand side by side.
 pub(crate) fn letter_by_letter(text: &str) -> bool {
-    text.chars().all(|ch| !needs_type3(ch.encode_utf8(&mut [0; 4])) || matches!(u32::from(ch), 0xA0..=0x24F | 0x1E00..=0x1EFF | 0x2000..=0x20CF))
+    // A row break or a tab is a move; arrows and box lines stand side by side as letters do.
+    let moves = |ch: char| matches!(ch, '\n' | '\r' | '\t');
+    text.chars()
+        .all(|ch| moves(ch) || !needs_type3(ch.encode_utf8(&mut [0; 4])) || matches!(u32::from(ch), 0xA0..=0x24F | 0x1E00..=0x1EFF | 0x2000..=0x2BFF))
 }

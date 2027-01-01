@@ -87,15 +87,16 @@ impl FontResolver<'_> {
         self.embed_face(key, &bytes, &family, "the source font could not be loaded").map(Some)
     }
 
-    /// The letters of `source`'s font, when `text` needs more than them and they are most of it.
-    fn own_letters(&self, source: &TextLine, text: &str) -> Option<OwnLetters> {
+    /// The letters of `source`'s font, when `text` needs more than them and they are most of it, or
+    /// of the whole `draft`: a run can be one letter long.
+    fn own_letters(&self, source: &TextLine, text: &str, draft: &str) -> Option<OwnLetters> {
         let metrics = self.metrics.get(&source.font)?;
         let has = |ch: char| source_encodes(metrics, ch.encode_utf8(&mut [0; 4]));
         if text.chars().all(|ch| row_break(ch) || has(ch)) {
             return None;
         }
         let space = source_space(self.doc, self.fonts, metrics);
-        OwnLetters::of(self.doc, self.fonts, source, space).filter(|own| own.most_of(text, has))
+        OwnLetters::of(self.doc, self.fonts, source, space).filter(|own| own.most_of(text, has) || own.most_of(draft, has))
     }
 
     fn embed_face(&mut self, key: String, bytes: &[u8], family: &str, missing_message: &str) -> Result<String, EditError> {
@@ -278,7 +279,7 @@ impl CharacterPreparation<'_> {
                     .get(&index)
                     .is_some_and(|range| range.family.is_some() || range.bold.is_some() || range.italic.is_some() || range.resource.is_some());
             let own = (!asked && outline_name.is_none() && program_name.is_none() && existing_thai.is_none() && letter_by_letter(span))
-                .then(|| resolver.own_letters(source, span))
+                .then(|| resolver.own_letters(source, span, draft))
                 .flatten();
             for (offset, ch) in draft.get(range).unwrap_or_default().char_indices() {
                 // A row break moves to the next row instead of asking a font for a glyph. The CR
@@ -975,7 +976,8 @@ fn thai_face_missing(choice: &str) -> EditError {
     ))
 }
 
-fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+/// `limits` is how far left and right a row can go, and `page_edge` how far the page shows one.
+fn paragraph_geometry(limits: [f64; 2], page_edge: f64, axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -991,11 +993,11 @@ fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &B
     let (dx, dy) = axes.apply(dx, dy);
     let natural = if block.invisible || block.rows.len() == 1 {
         let own = block.rect[2] - block.rect[0];
-        let to_margin = crop[2] - 36.0 - (block.rect[0] + dx);
+        let to_margin = limits[1] - (block.rect[0] + dx);
         // A row that already runs into the margin (a statement's right-hand column) has the rest
         // of the page to grow in: wrapped at its own width, a word made bold, a hair wider,
         // dropped the row's last word to a new line.
-        if own > to_margin { own.max(crop[2] - (block.rect[0] + dx)) } else { to_margin }
+        if own > to_margin { own.max(page_edge - (block.rect[0] + dx)) } else { to_margin }
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -2503,7 +2505,8 @@ pub(crate) fn rewrite_styled_block(
     let overrides = styled.overrides;
     let changed_faces = styled.changed_faces;
     let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines, &styled.synthesized);
-    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
+    let page_edge = first.clip.map_or(crop[2], |clip| clip[2].min(crop[2]));
+    let (dx, dy, width) = paragraph_geometry(first.row_limits(crop), page_edge, axes, block, style)?;
     let prepared = CharacterPreparation {
         doc,
         first,

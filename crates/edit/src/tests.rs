@@ -4315,6 +4315,33 @@ fn a_subset_keeps_its_letters_and_takes_an_accent_on_them() {
     }
 }
 
+/// A paragraph of two rows went to Helvetica as a whole: its row break was taken for a letter no font has.
+#[test]
+fn a_subset_keeps_its_letters_in_a_paragraph_of_rows() {
+    for (new, rows) in [("Poland\nand m\u{e9}", 2), ("Poland \u{2192} m\u{e9}", 1)] {
+        let mut doc = skia_subset_page_in("BAAAAA+SampleSans");
+        let style = text::BlockStyle {
+            ranges: vec![text::RangeStyle {
+                range: 0..2,
+                family: None,
+                bold: None,
+                italic: None,
+                resource: None,
+                size: None,
+                color: Some([1.0, 0.0, 0.0]),
+                underline: None,
+                char_spacing: None,
+                scale: None,
+                rise: None,
+            }],
+            ..Default::default()
+        };
+        text::rewrite_block(&mut doc, 0, 0, Some(new), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert!(!lines.iter().any(|l| l.font.starts_with("PCEd")) && lines.iter().any(|l| l.font.starts_with("PCLat")), "{new} {rows}: {lines:?}");
+    }
+}
+
 /// So does a font that is no TrueType program: bare CFF, Type 1 and the drawings of a Type 3 font.
 #[test]
 fn a_font_of_any_kind_keeps_its_letters_and_takes_an_accent_on_them() {

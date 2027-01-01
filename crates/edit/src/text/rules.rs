@@ -106,6 +106,8 @@ impl Rules {
 const MIN_COLUMN_GAP: f64 = 0.7;
 /// The narrowest on any of them: a long amount leaves less room before it.
 const MIN_CELL_GAP: f64 = 0.35;
+/// The place in [`Gap::edges`] of where the amount after a gap ends.
+const AMOUNTS_END: usize = 2;
 /// The rows a gap has to stand on to be a column's.
 const MIN_COLUMN_ROWS: usize = 3;
 
@@ -125,6 +127,8 @@ struct Gap {
     /// The edges that tell a column: where the text before the gap ends and the text after it
     /// starts, and where an amount on either side ends or starts that isn't at the gap.
     edges: [Option<i64>; 4],
+    /// Where the text after it ends, when that is no amount: a heading ends where the amounts under it do.
+    heads: Option<i64>,
     row: i64,
     wide: bool,
 }
@@ -140,7 +144,18 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
     let mut line: Option<((f64, f64), f64, f64)> = None;
     for (i, s) in shown.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && s.state.render_mode != 3) {
         let height = s.frame[3] - s.frame[1];
-        let (dir, start, end, across) = s.span();
+        let (dir, mut start, mut end, across) = s.span();
+        // Spaces at either end are part of the gap, however the file moves over them.
+        if near(dir.0, 1.0)
+            && let (Some(first), Some(last)) = (s.ink.first(), s.ink.last())
+        {
+            if s.text.starts_with(' ') {
+                start = first[0].max(start);
+            }
+            if s.text.ends_with(' ') {
+                end = last[2].min(end);
+            }
+        }
         let gap = line
             .filter(|(was, offset, _)| near(was.0, dir.0) && near(was.1, dir.1) && (offset - across).abs() < height * 0.1)
             .and_then(|_| cells.last())
@@ -152,7 +167,7 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
         }
         match (gap, cells.last_mut()) {
             (Some(gap), Some(cell)) if gap < height * MIN_CELL_GAP => {
-                if gap > height * 0.15 {
+                if gap > height * 0.15 && !cell.text.ends_with(' ') && !s.text.starts_with(' ') {
                     cell.text.push(' ');
                 }
                 cell.text.push_str(&s.text);
@@ -175,7 +190,8 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
         }
     }
     let stands = |gap: &Gap| {
-        gap.edges.iter().enumerate().filter_map(|(kind, edge)| rows.get(&(kind, (*edge)?))).any(|on| {
+        let edges = gap.edges.iter().enumerate().map(|(kind, edge)| (kind, *edge)).chain([(AMOUNTS_END, gap.heads)]);
+        edges.filter_map(|(kind, edge)| rows.get(&(kind, edge?))).any(|on| {
             let wide = on.values().filter(|wide| **wide).count();
             on.len() >= MIN_COLUMN_ROWS && wide.saturating_mul(2) > on.len()
         })
@@ -201,6 +217,7 @@ fn row_gaps(cells: &[Cell], line: Option<((f64, f64), f64, f64)>, gaps: &mut Vec
         gaps.push(Gap {
             before: right.first,
             edges: [Some(edge(left.end)), Some(edge(right.start)), amount(right).then(|| edge(right.end)), amount(left).then(|| edge(left.start))],
+            heads: (!amount(right)).then(|| edge(right.end)),
             row: edge(across),
             // Two numbers side by side are two columns with less between them, too.
             wide: right.start - left.end >= height * MIN_COLUMN_GAP || (amount(left) && amount(right)),

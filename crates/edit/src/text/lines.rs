@@ -603,6 +603,7 @@ fn text_lines_in(
                 soft_gap: s.soft_gap,
                 after_rule,
                 rule,
+                clip: clip_box(&s),
                 edited: s.edited,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
@@ -856,6 +857,15 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
         && a.fill.iter().zip(&b.fill).all(|(a, b)| a.op == b.op && a.operands == b.operands)
 }
 
+/// The box around the part of the clip in force that `s` stands in.
+fn clip_box(s: &Shown) -> Option<[f64; 4]> {
+    let middle = [(s.rect[0] + s.rect[2]) / 2.0, (s.rect[1] + s.rect[3]) / 2.0];
+    let boxes = s.state.clip.as_ref()?.iter().map(|part| {
+        part.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])])
+    });
+    boxes.into_iter().find(|b| b[0] <= middle[0] && middle[0] <= b[2] && b[1] <= middle[1] && middle[1] <= b[3])
+}
+
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
@@ -930,6 +940,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             soft_gap: s.soft_gap,
             after_rule: false,
             rule: None,
+            clip: clip_box(&s),
             edited: s.edited,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {

@@ -171,6 +171,8 @@ pub struct TextLine {
     after_rule: bool,
     /// Where the vertical line between this text and the text before it stands, when one is drawn.
     rule: Option<f64>,
+    /// The box it is clipped to, when it is: what is drawn past it doesn't show.
+    clip: Option<[f64; 4]>,
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in
     /// (see [`fallback::continues_font`]).
     edited: Option<usize>,
@@ -200,6 +202,13 @@ impl TextLine {
     /// Origin of the source baseline in PDF user space, independent of font ascent/descent.
     pub fn baseline(&self) -> [f64; 2] {
         [self.origin.x, self.origin.baseline]
+    }
+
+    /// How far left and right a row that starts as this line can go on a page `crop` and be seen:
+    /// to half an inch from its edges, and no further than what the line is clipped to.
+    pub(crate) fn row_limits(&self, crop: [f64; 4]) -> [f64; 2] {
+        let [left, right] = [crop[0] + 36.0, crop[2] - 36.0];
+        self.clip.map_or([left, right], |clip| [left.max(clip[0]), right.min(clip[2])])
     }
 
     /// Leading used when a single source run wraps into additional rows.

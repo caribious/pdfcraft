@@ -646,7 +646,8 @@ fn whole_range_as_paragraph<'a>(draft: &str, style: &'a BlockStyle) -> std::borr
 struct ParaGeometry {
     rect: [f64; 4],
     frame: [f64; 4],
-    crop: [f64; 4],
+    /// How far left and right a row can go ([`TextLine::row_limits`]).
+    limits: [f64; 2],
     upright: bool,
     /// The text-to-user scale.
     k: f64,
@@ -672,9 +673,9 @@ impl ParaGeometry {
             Some(_) => return Err(EditError::Invalid("the paragraph's width must be a number".into())),
             // Turned text: the page's margins are along another axis. A single line grows (below).
             None if !self.upright => (self.frame[2] - self.frame[0]).max(self.size * self.k),
-            None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + 36.0)),
+            None if self.anchored_right => own.max(right + self.dx - self.limits[0]),
             // A centred line is not stretched to the margin: its own box is the frame it is centred in.
-            None if self.single_line && !self.centred => own.max(self.crop[2] - 36.0 - (left + self.dx)),
+            None if self.single_line && !self.centred => own.max(self.limits[1] - (left + self.dx)),
             None => own,
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
@@ -1413,7 +1414,18 @@ fn lay_out_block(
         && upright
         && style.width.is_none()
         && members.len() == 1;
-    let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
+    let geometry = ParaGeometry {
+        rect: b.rect,
+        frame,
+        limits: first.row_limits(crop),
+        upright,
+        k,
+        size,
+        dx,
+        single_line: members.len() == 1,
+        anchored_right,
+        centred,
+    };
     let width = geometry.width(style.width)?;
     let align =
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };

@@ -15,13 +15,18 @@ const MIN_SCALE: f64 = 0.85;
 const MIN_SIZE: f64 = 5.0;
 /// The narrowest it is set when it is at its smallest and still too long.
 const TIGHTEST: f64 = 0.55;
-/// The room left before the next text, in line heights, when the page leaves more.
-const GAP: f64 = 0.7;
+/// The room left before the next text, in line heights, when the page leaves more: more than the
+/// narrowest gap that still parts two columns (`rules::MIN_COLUMN_GAP`).
+const GAP: f64 = 0.75;
 /// The room that keeps two texts apart, in sizes, where no column or line does: nearer than one and
 /// a half they are one row of words, and the next edit would take both.
 const APART: f64 = 1.55;
 /// The room left before a drawn line, in points, when the page leaves more.
 const RULE_GAP: f64 = 2.0;
+
+/// How much of its width a row alone on its line is brought down to rather than going on in a second
+/// row, over the text right under it. Longer text goes on.
+const MIN_ROW: f64 = 0.72;
 
 /// One row of text with other text beside it, on the side it grows to.
 pub(super) struct Cell {
@@ -33,6 +38,8 @@ pub(super) struct Cell {
     scale: f64,
     /// Its size in points as it looks, when it has one size.
     size: Option<f64>,
+    /// Nothing stands beside it: what it runs over is under it.
+    alone: bool,
 }
 
 impl Cell {
@@ -63,7 +70,22 @@ impl Cell {
         let width = b.rect[2] - b.rect[0];
         let members = || b.lines.iter().filter_map(|i| lines.get(*i));
         let one_size = members().all(|line| (line.shown_size() - first.shown_size()).abs() < 0.01);
-        Some(Self { room: width + beside(b, lines, leftwards)?, width, scale: first.origin.state.scale, size: one_size.then(|| first.shown_size()) })
+        let limits = first.row_limits(crop);
+        // A cell that cuts off what runs out of it, with no room for a second row.
+        let height = b.rect[3] - b.rect[1];
+        let cut = first.clip.filter(|clip| clip[1] > b.rect[1] - 0.8 * height);
+        let cut = cut.map(|clip| if leftwards { b.rect[0] - clip[0] } else { clip[2] - b.rect[2] }).map(|room| room.max(0.0));
+        let beside = match (beside(b, lines, leftwards), cut) {
+            (Some(text), Some(cut)) => Some(text.min(cut)),
+            (text, cut) => text.or(cut),
+        };
+        let room = match beside {
+            Some(room) => width + room,
+            // Up to the page's margin, where it would go on in a second row.
+            None if !leftwards && closely_over(b, lines) => width.max(limits[1] - b.rect[0]),
+            None => return None,
+        };
+        Some(Self { room, width, scale: first.origin.state.scale, size: one_size.then(|| first.shown_size()), alone: beside.is_none() })
     }
 
     /// `style` with the text set tighter, when at `width` it runs over what is beside it.
@@ -71,6 +93,9 @@ impl Cell {
         let usable = self.room.is_finite() && width.is_finite() && self.scale.is_finite() && self.room > 0.0 && self.scale > 0.0;
         // Text that is no wider than it was takes no room it didn't have.
         if !usable || width <= self.room + 0.5 || width <= self.width + 0.5 {
+            return None;
+        }
+        if self.alone && self.room < width * MIN_ROW {
             return None;
         }
         // Text already set narrower than the limit stays as narrow.
@@ -82,6 +107,16 @@ impl Cell {
         let scale = if size.is_some() && left < least { (scale * left / least).max(TIGHTEST.min(scale)) } else { scale };
         Some(BlockStyle { scale: Some(scale * 100.0), size, ..style.clone() })
     }
+}
+
+/// Whether other text is so near under `b` that a second row would be written over it.
+fn closely_over(b: &TextBlock, lines: &[TextLine]) -> bool {
+    let height = b.rect[3] - b.rect[1];
+    lines.iter().enumerate().any(|(i, line)| {
+        let under = b.rect[1] - line.rect[3];
+        let across = line.rect[2] > b.rect[0] && line.rect[0] < b.rect[2];
+        !b.lines.contains(&i) && !line.text.trim().is_empty() && across && under > -0.5 * height && under < 0.8 * height
+    })
 }
 
 /// The room beside `b` on its row, to the left or the right of it, that it can grow into and stay a
