@@ -101,50 +101,109 @@ impl Rules {
     }
 }
 
-/// The narrowest gap between two columns, in line heights. A word space is about a third of this.
+/// The narrowest gap between two columns, in line heights, on most of their rows. A word space is
+/// about a third of this.
 const MIN_COLUMN_GAP: f64 = 0.7;
+/// The narrowest on any of them: a long amount leaves less room before it.
+const MIN_CELL_GAP: f64 = 0.35;
 /// The rows a gap has to stand on to be a column's.
 const MIN_COLUMN_ROWS: usize = 3;
 
-/// Which of `shown` start a column of a table that draws no lines: the gap before them ends at one
-/// edge, or starts at one, on several rows. A list item's text stays with its number or bullet.
+/// The text of a row up to a gap: where it starts and ends along the row, and its first run.
+#[derive(Default)]
+struct Cell {
+    text: String,
+    start: f64,
+    end: f64,
+    first: usize,
+}
+
+/// A gap between two cells that may be a column's.
+struct Gap {
+    /// The run after it.
+    before: usize,
+    /// The edges that tell a column: where the text before the gap ends and the text after it
+    /// starts, and where an amount on either side ends or starts that isn't at the gap.
+    edges: [Option<i64>; 4],
+    row: i64,
+    wide: bool,
+}
+
+/// Which of `shown` start a column of a table that draws no lines: the gap before them is at one
+/// edge on several rows, or is before amounts that end at one. A list item's text stays with its
+/// number or bullet.
 pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
-    // Each wide gap: what it comes before, its two edges, and the row it is on.
-    let mut gaps: Vec<(usize, [i64; 2], i64)> = Vec::new();
-    let mut row = String::new();
-    // Where the run before ended: its direction, end and offset across.
-    let mut before: Option<((f64, f64), f64, f64)> = None;
-    // Quarter points: a producer rounds its positions, and a column's edge is the same on each row.
-    let edge = |v: f64| (v * 4.0).round() as i64;
     let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let mut gaps: Vec<Gap> = Vec::new();
+    // The cells of the row so far, and the row's direction and offset across.
+    let mut cells: Vec<Cell> = Vec::new();
+    let mut line: Option<((f64, f64), f64, f64)> = None;
     for (i, s) in shown.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && s.state.render_mode != 3) {
         let height = s.frame[3] - s.frame[1];
         let (dir, start, end, across) = s.span();
-        let same_row = before.filter(|(was, _, offset)| near(was.0, dir.0) && near(was.1, dir.1) && (offset - across).abs() < height * 0.1);
-        match same_row.map(|(_, ended, _)| (ended, start - ended)) {
-            Some((ended, gap)) if gap > -height => {
-                let item = super::regions::opens_with_marker(row.trim()) && !row.trim().contains(char::is_whitespace);
-                if gap >= height * MIN_COLUMN_GAP && !item {
-                    gaps.push((i, [edge(ended), edge(start)], edge(across)));
-                }
+        let gap = line
+            .filter(|(was, offset, _)| near(was.0, dir.0) && near(was.1, dir.1) && (offset - across).abs() < height * 0.1)
+            .and_then(|_| cells.last())
+            .map(|cell| start - cell.end)
+            .filter(|gap| *gap > -height);
+        if gap.is_none() {
+            row_gaps(&cells, line, &mut gaps);
+            cells.clear();
+        }
+        match (gap, cells.last_mut()) {
+            (Some(gap), Some(cell)) if gap < height * MIN_CELL_GAP => {
                 if gap > height * 0.15 {
-                    row.push(' ');
+                    cell.text.push(' ');
                 }
+                cell.text.push_str(&s.text);
+                cell.end = end;
             }
-            _ => row.clear(),
+            _ => cells.push(Cell { text: s.text.clone(), start, end, first: i }),
         }
-        row.push_str(&s.text);
-        before = Some((dir, end, across));
+        line = Some((dir, across, height));
     }
-    // The rows each edge is on, its neighbours counted in: 100.1 and 100.15 are one edge.
-    let mut rows: [HashMap<i64, HashSet<i64>>; 2] = Default::default();
-    for (_, edges, baseline) in &gaps {
-        for (rows, edge) in rows.iter_mut().zip(edges) {
-            for near in [edge.saturating_sub(1), *edge, edge.saturating_add(1)] {
-                rows.entry(near).or_default().insert(*baseline);
+    row_gaps(&cells, line, &mut gaps);
+
+    // The rows each edge is on, and how many of them have a wide gap there. Its neighbours are
+    // counted in: 100.1 and 100.15 are one edge.
+    let mut rows: HashMap<(usize, i64), HashMap<i64, bool>> = HashMap::new();
+    for gap in &gaps {
+        for (kind, edge) in gap.edges.iter().enumerate().filter_map(|(kind, edge)| edge.map(|edge| (kind, edge))) {
+            for near in [edge.saturating_sub(1), edge, edge.saturating_add(1)] {
+                *rows.entry((kind, near)).or_default().entry(gap.row).or_default() |= gap.wide;
             }
         }
     }
-    let stands = |edges: &[i64; 2]| rows.iter().zip(edges).any(|(rows, edge)| rows.get(edge).is_some_and(|on| on.len() >= MIN_COLUMN_ROWS));
-    gaps.iter().filter(|(_, edges, _)| stands(edges)).map(|(i, ..)| *i).collect()
+    let stands = |gap: &Gap| {
+        gap.edges.iter().enumerate().filter_map(|(kind, edge)| rows.get(&(kind, (*edge)?))).any(|on| {
+            let wide = on.values().filter(|wide| **wide).count();
+            on.len() >= MIN_COLUMN_ROWS && wide.saturating_mul(2) > on.len()
+        })
+    };
+    gaps.iter().filter(|gap| stands(gap)).map(|gap| gap.before).collect()
+}
+
+/// Adds the gaps between the `cells` of one row, whose offset across and height `line` has.
+fn row_gaps(cells: &[Cell], line: Option<((f64, f64), f64, f64)>, gaps: &mut Vec<Gap>) {
+    let Some((_, across, height)) = line else { return };
+    // Quarter points: a producer rounds its positions, and a column's edge is the same on each row.
+    let edge = |v: f64| (v * 4.0).round() as i64;
+    let amount = |cell: &Cell| super::rewrite::is_amount(&cell.text);
+    for (at, (left, right)) in cells.iter().zip(cells.iter().skip(1)).enumerate() {
+        let marker = left.text.trim();
+        // What a bracket opens goes on after it.
+        if marker.ends_with(['(', '[']) {
+            continue;
+        }
+        if at == 0 && super::regions::opens_with_marker(marker) && !marker.contains(char::is_whitespace) {
+            continue;
+        }
+        gaps.push(Gap {
+            before: right.first,
+            edges: [Some(edge(left.end)), Some(edge(right.start)), amount(right).then(|| edge(right.end)), amount(left).then(|| edge(left.start))],
+            row: edge(across),
+            // Two numbers side by side are two columns with less between them, too.
+            wide: right.start - left.end >= height * MIN_COLUMN_GAP || (amount(left) && amount(right)),
+        });
+    }
 }

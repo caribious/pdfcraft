@@ -429,6 +429,23 @@ fn a_gap_that_stands_on_three_rows_parts_the_columns() {
     let at_one_edge = [row(700, "Lunch", 41.0, "$ 12"), row(660, "Lunchs", 41.0, "$ 14"), row(620, "Lunch", 41.0, "$ 9")];
     assert_eq!(texts(&names.concat()).len(), 3, "gaps at edges of their own are spaces");
     assert_eq!(texts(&at_one_edge.concat()).len(), 6);
+    // Edited, they are columns still: a per cent that grew ends elsewhere, and a longer amount
+    // leaves a smaller gap, but the amounts end at one edge (here 400, in digits of 5.56).
+    let edited = [row(700, "21%", 75.0, "$ 382"), row(660, "6%", 66.66, "$ 1.382"), row(620, "6%", 61.1, "$ 18.254")];
+    assert_eq!(texts(&edited.concat()), ["21%", "$ 382", "6%", "$ 1.382", "6%", "$ 18.254"]);
+    // Set from 341, each of them leaves half a line's height: between two numbers that is enough.
+    let all_longer = [row(700, "21%", 25.64, "$ 9.382"), row(660, "21%", 25.64, "$ 1.382"), row(620, "6%", 20.08, "$ 18.254")]
+        .map(|row| row.replace("300 ", "341 "));
+    assert_eq!(texts(&all_longer.concat()).len(), 6);
+    // Prose set wide from margin to margin shares its edges, not its gaps.
+    let prose = [
+        row(700, "The boat leaves", 90.0, "at nine in the"),
+        row(686, "harbour and it", 76.0, "sails to the bay"),
+        row(672, "of the island for", 84.0, "a swim and then"),
+    ];
+    assert_eq!(texts(&prose.concat()).len(), 1);
+    let bracket = [row(700, "$ 98 \\(", 32.0, "86\\)"), row(660, "$ 98 \\(", 32.0, "85\\)"), row(620, "$ 98 \\(", 32.0, "84\\)")];
+    assert_eq!(texts(&bracket.concat()).len(), 3, "what a bracket opens goes on after it");
     // Two rows are no column, a word space is no gap, and an item keeps its number.
     assert_eq!(texts(&invoice[..2].concat()).len(), 2);
     assert_eq!(texts(&[row(700, "6%", 17.0, "$ 1"), row(660, "6%", 17.0, "$ 2"), row(620, "6%", 17.0, "$ 3")].concat()).len(), 3);

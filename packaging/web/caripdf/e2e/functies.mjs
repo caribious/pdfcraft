@@ -104,10 +104,15 @@ const step = async (name, f, file = three) => {
 };
 
 // Three lines of Helvetica, set as Word sets them: one string a line.
-const letter = join(OUT, "brief.pdf"), large = join(OUT, "groot.pdf");
-for (const [file, spare] of [[letter, ""], [large, "% a remark no one reads\n".repeat(20000)]]) {
+const letter = join(OUT, "brief.pdf"), large = join(OUT, "groot.pdf"), invoice = join(OUT, "factuur.pdf");
+// An invoice: a table with lines, then rows whose columns only the gaps between them show.
+const wide = (t) => [...t].reduce((w, ch) => w + (/\d|\$/.test(ch) ? 6.672 : ch === "%" ? 10.668 : 3.336), 0);
+const cell = (x, y, t) => `BT /F1 12 Tf ${x.toFixed(2)} ${y} Td (${t}) Tj ET`;
+const INVOICE = ["0.5 w 70 694 196 20 re 182 694 m 182 714 l S", cell(74, 700, "Lunch on board"), cell(186, 700, "$ 240,00"),
+  ...["382,08", "1.254,72", "254,72"].flatMap((t, i) => [cell(400 - wide("6%"), 640 - 30 * i, "6%"), cell(470 - wide(`$ ${t}`), 640 - 30 * i, `$ ${t}`)])].join("\n");
+for (const [file, spare, drawn] of [[letter, ""], [large, "% a remark no one reads\n".repeat(20000)], [invoice, "", INVOICE]]) {
   const lines = ["Dear customer, we have received your payment for the boat trip of", "Saturday and would like to thank you for it. The boat leaves at nine", "in the morning from the pier."];
-  const body = `${spare}BT /F1 12 Tf 14 TL 72 700 Td ${lines.map((l) => `(${l}) Tj T*`).join(" ")} ET`;
+  const body = drawn ?? `${spare}BT /F1 12 Tf 14 TL 72 700 Td ${lines.map((l) => `(${l}) Tj T*`).join(" ")} ET`;
   const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
     `<< /Length ${body.length} >>\nstream\n${body}\nendstream`, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"];
@@ -306,6 +311,27 @@ await step("a typed signature", async () => {
 });
 await step("measure a distance", async () => { await run("measure.distance"); for (const p of [[100, 300], [300, 300]]) { await input("ui.click", await place(p)); await sleep(600); } await key("Enter"); await sleep(500); const t = comments(await save()); check("measure a distance", /2[.,]7\d* ?in|Distance/.test(t), t.slice(0, 200)); });
 await step("find", async () => { await run("edit.find"); await input("ui.type", { text: "CONTOSO" }); await sleep(300); await key("Enter"); await sleep(1000); await h.shot("zoeken"); const w = JSON.stringify((await widgets()).map((x) => x.label)); check("find", /\b[12] of 2\b/.test(w), w.match(/[^"]*(of|\/) ?\d+[^"]*/)?.[0] ?? "no count"); });
+
+// ---- an invoice ----
+await step("edit an invoice", async () => {
+  await api("ui.command", { id: "edit.edit_text" }); await sleep(2000);
+  const field = async () => (await api("ui.inspect", { focused: true })).widgets.find((w) => w.role === "MultilineTextInput")?.value;
+  const retype = async (at, was, text) => {
+    await input("ui.click", await place(at)); await sleep(700);
+    check(`a click on "${was}" opens that cell alone`, (await field()) === was, JSON.stringify(await field()));
+    await key("A", { command: true }); await input("ui.type", { text }); await sleep(300);
+    await input("ui.click", await place([560, 400])); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);
+  };
+  await retype([90, 704], "Lunch on board", "Dinner");
+  await retype([394, 644], "6%", "21%");
+  await retype([450, 584], "$ 254,72", "$ 18.254,72");
+  await h.shot("factuur");
+  const lines = ask(await save(), "text_lines", { page: 1 })[0].lines;
+  const has = (t) => lines.find((l) => l.text.trim() === t);
+  check("the cell beside the changed one stays", Math.abs((has("$ 240,00")?.rect[0] ?? 0) - 186) < 0.5 && !!has("Dinner"), JSON.stringify(lines.map((l) => l.text)));
+  check("the amount beside the changed per cent stays", Math.abs((has("$ 382,08")?.rect[2] ?? 0) - 470) < 0.5 && !!has("21%"));
+  check("a longer amount ends where its column does", Math.abs((has("$ 18.254,72")?.rect[2] ?? 0) - 470) < 0.5, JSON.stringify(has("$ 18.254,72")?.rect));
+}, invoice);
 
 // ---- the form ----
 await step("fill the form", async () => {

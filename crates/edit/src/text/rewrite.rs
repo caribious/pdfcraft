@@ -566,7 +566,7 @@ pub(super) fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin
 }
 
 /// Whether `text` is an amount: a number, with the currency, sign or per cent around it.
-fn is_amount(text: &str) -> bool {
+pub(super) fn is_amount(text: &str) -> bool {
     let text = text.trim();
     text.chars().any(|c| c.is_ascii_digit())
         && text.chars().all(|c| {
