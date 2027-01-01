@@ -270,18 +270,41 @@ fn a_restored_minimized_side_group_stays_minimized_when_it_gains_the_properties_
     assert!(group.minimized, "the group the user minimized stays minimized");
 }
 
-/// #9961: a Planned group's banner names the chip rows actually show ("Coming soon"), not the
-/// gone Ready chip, and leaves out the internal milestone name.
+/// Every tool the All tools list opens shows only what works: no "Coming soon" chip or banner, and
+/// no dimmed entry. Edit, Protect and Print production were marked so as a whole while nearly
+/// everything in them worked.
 #[test]
-fn a_planned_tool_groups_banner_names_the_coming_soon_chip() {
-    // The harness starts in All tools with the Tools panel open. Protect is one of five Planned
-    // groups; they share this banner (edit returns to its own panel first).
+fn no_tool_says_coming_soon() {
+    let mut h = harness(|app| app.all_tools_expanded = true);
+    for g in pdfcraft_engine::catalog::TOOL_GROUPS {
+        h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool(g.id);
+        h.run_steps(4);
+        assert!(h.query_all_by_label_contains("Coming soon").next().is_none(), "{} says Coming soon", g.label);
+        assert!(h.query_all_by_label_contains("not available yet").next().is_none(), "{} has a not-available banner", g.label);
+    }
+}
+
+/// Organize pages offers no row for page transitions or templates, which have no dialog yet; its
+/// neighbours stay.
+#[test]
+fn organize_pages_lists_only_actions_that_work() {
     let mut h = harness(|_| {});
-    h.get_by_label("Protect a PDF").click();
+    assert!(h.execute("page.organize"));
+    h.run_steps(6);
+    for kept in ["Scale pages", "Print pages", "Page labels"] {
+        assert!(h.query_all_by_label(kept).next().is_some(), "{kept} stays");
+    }
+    for gone in ["Page transitions", "Page templates"] {
+        assert!(h.query_all_by_label(gone).next().is_none(), "{gone} does nothing, so it is not listed");
+    }
+}
+
+/// Delete pages on a one-page document said nothing at all; it says why nothing is deleted.
+#[test]
+fn deleting_the_only_page_says_why_not() {
+    let mut h = harness(|_| {});
+    assert!(h.execute("page.delete"));
     h.run_steps(4);
-    assert!(h.query_by_label_contains("Items marked Coming soon are not available yet.").is_some(), "the banner names the Coming soon chip");
-    // Notice exposes STATUS with ALERT/LABEL alternatives, so match on the label alone.
-    let banner = h.get_by_label_contains("Items marked Coming soon are not available yet.");
-    let label = banner.accesskit_node().label().unwrap_or_default();
-    assert_eq!(label, "Items marked Coming soon are not available yet.", "no Ready marker and no milestone wording");
+    let said = crate::support::shown_notice(&h).expect("the refusal is said").to_string();
+    assert!(said.starts_with("A document needs at least one page"), "{said}");
 }

@@ -70,6 +70,12 @@ pub enum SignStep {
 pub const KEY_ALGORITHMS: [(&str, &str); 4] =
     [("2048-bit RSA", "rsa2048"), ("3072-bit RSA", "rsa3072"), ("4096-bit RSA", "rsa4096"), ("256-bit ECDSA (P-256)", "p256")];
 
+/// The [`KEY_ALGORITHMS`] a new digital ID can be made with here: a browser makes no RSA keys, so
+/// there only P-256 is offered.
+fn key_choices(in_browser: bool) -> impl Iterator<Item = usize> {
+    (0..KEY_ALGORITHMS.len()).filter(move |&i| !in_browser || KEY_ALGORITHMS[i].1 == "p256")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewIdDraft {
     /// `true`: create a self-signed ID; `false`: use an ID from a file.
@@ -85,6 +91,8 @@ pub struct NewIdDraft {
     /// Use a Digital ID from a file: its path and password.
     pub file: String,
     pub file_password: String,
+    /// The chosen file's bytes, when the picker gave them instead of a path (a browser).
+    pub file_bytes: Option<zeroize::Zeroizing<Vec<u8>>>,
 }
 
 impl Default for NewIdDraft {
@@ -96,11 +104,12 @@ impl Default for NewIdDraft {
             organization: String::new(),
             email: String::new(),
             country: String::new(),
-            key: 0,
+            key: key_choices(cfg!(target_arch = "wasm32")).next().unwrap_or(0),
             password: String::new(),
             confirm: String::new(),
             file: String::new(),
             file_password: String::new(),
+            file_bytes: None,
         }
     }
 }
@@ -237,6 +246,15 @@ fn save_new_id_file(dir: &std::path::Path, stem: &str, p12: &[u8]) -> std::io::R
         return Ok(path);
     }
     Err(std::io::Error::new(ErrorKind::AlreadyExists, "no free file name for the digital ID"))
+}
+
+/// The list path of a digital ID held in memory ([`PdfCraftApp::memory_ids`]).
+const MEMORY_ID: &str = "memory:";
+
+/// Whether the digital ID at list path `path` is saved with the settings: an ID file is; the OS key
+/// stores' IDs are listed again every time, and one held in memory ends with the page.
+pub(crate) fn kept_between_runs(path: &str) -> bool {
+    !["keychain:", "windows:", MEMORY_ID].iter().any(|kind| path.starts_with(kind))
 }
 
 /// A Keychain identity by its `keychain:` reference.
@@ -434,7 +452,8 @@ impl PdfCraftApp {
         if self.digital_ids.get(index).is_none_or(|e| e.path.starts_with("keychain:") || e.path.starts_with("windows:")) {
             return false;
         }
-        self.digital_ids.remove(index);
+        let removed = self.digital_ids.remove(index);
+        self.memory_ids.remove(&removed.path);
         if let Some(d) = self.sign_draft.as_mut() {
             d.confirm_remove = None;
             d.selected = match d.selected {
@@ -447,6 +466,21 @@ impl PdfCraftApp {
             }
         }
         true
+    }
+
+    /// Keeps the `.p12` file `bytes` in memory, named `name`, and gives its list path.
+    fn keep_id_in_memory(&mut self, name: &str, bytes: zeroize::Zeroizing<Vec<u8>>) -> String {
+        let path = format!("{MEMORY_ID}{name}");
+        self.memory_ids.insert(path.clone(), bytes);
+        path
+    }
+
+    /// The `.p12` file of the digital ID at list path `path`.
+    fn read_id_file(&self, path: &str) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+        if path.starts_with(MEMORY_ID) {
+            return self.memory_ids.get(path).cloned().ok_or_else(|| tl!("Choose a digital ID.").to_string());
+        }
+        std::fs::read(path).map(zeroize::Zeroizing::new).map_err(|e| format!("{path}: {e}"))
     }
 
     /// Configure New Digital ID ▸ Create: a self-signed ID saved as a .p12 next to the app data.
@@ -483,9 +517,17 @@ impl PdfCraftApp {
             let cert = Certificate::self_signed(&dn, &key, sign::Time::from_unix(now), 5, &serial).map_err(|e| e.to_string())?;
             let id = DigitalId { key, certificate: cert.clone(), chain: Vec::new(), friendly_name: Some(d.name.trim().to_string()) };
             let p12 = sign::pkcs12::write(&id, &d.password).map_err(|e| e.to_string())?;
+            let stem: String = d.name.trim().chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+            if self.host.files().browser_saves() {
+                // No disk here: it is ready to sign with until the page closes, and downloaded so it can
+                // be used again (Use a Digital ID from a file).
+                let name = format!("{stem}.p12");
+                self.host.files().write(std::path::Path::new(&name), &p12, craft::host::WriteIntent::SaveAs).map_err(|e| e.to_string())?;
+                let path = self.keep_id_in_memory(&name, zeroize::Zeroizing::new(p12));
+                return Ok(self.add_digital_id(&path, &cert));
+            }
             let dir = dir.ok_or("There is no folder to save the digital ID in.")?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let stem: String = d.name.trim().chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
             let path = save_new_id_file(&dir, &stem, &p12).map_err(|e| e.to_string())?;
             (path, cert)
         };
@@ -494,14 +536,21 @@ impl PdfCraftApp {
 
     /// Configure New Digital ID ▸ Use a Digital ID from a file.
     fn import_digital_id(&mut self) -> Result<usize, String> {
-        let (file, cert) = {
+        let (file, picked, cert) = {
             let Some(d) = self.sign_draft.as_ref().map(|d| &d.new_id) else { return Err("nothing to import".into()) };
-            let bytes = std::fs::read(&d.file).map_err(|e| format!("{}: {e}", d.file))?;
+            let bytes = match &d.file_bytes {
+                Some(bytes) => bytes.clone(),
+                None => self.read_id_file(&d.file)?,
+            };
             let id = sign::pkcs12::open(&bytes, &d.file_password).map_err(|e| match e {
                 sign::SignError::WrongPassword => "The password is incorrect.".to_string(),
                 e => e.to_string(),
             })?;
-            (d.file.clone(), id.certificate)
+            (d.file.clone(), d.file_bytes.is_some().then_some(bytes), id.certificate)
+        };
+        let file = match picked {
+            Some(bytes) => self.keep_id_in_memory(&file, bytes),
+            None => file,
         };
         Ok(self.add_digital_id(&file, &cert))
     }
@@ -521,7 +570,7 @@ impl PdfCraftApp {
         } else if entry.path.starts_with("windows:") {
             windows_id(&entry.path)?
         } else {
-            let bytes = std::fs::read(&entry.path).map_err(|e| format!("{}: {e}", entry.path))?;
+            let bytes = self.read_id_file(&entry.path)?;
             sign::pkcs12::open(&bytes, &d.password).map_err(|e| match e {
                 sign::SignError::WrongPassword => "The password is incorrect.".to_string(),
                 e => e.to_string(),
@@ -571,7 +620,8 @@ impl PdfCraftApp {
                     return Err(e.to_string());
                 }
             };
-            if let Err(e) = craft::atomic::atomic_write(&path, signed.as_slice()) {
+            let in_browser = app.host.files().browser_saves();
+            if let Err(e) = app.write_chosen(&path, signed.as_slice()) {
                 // Not saved, so not signed: the preSign step stays pending as well.
                 app.presign = pending;
                 return Err(format!("Could not save: {e}"));
@@ -581,8 +631,11 @@ impl PdfCraftApp {
             app.watch.known_now(doc_id, &path);
             let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
             let new_path = path.to_string_lossy().into_owned();
-            app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
-            app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
+            // A download is no file the app can write to again.
+            app.session.mark_signed(doc_id, signed, (!in_browser).then(|| new_path.clone())).map_err(|e| e.to_string())?;
+            if !in_browser {
+                app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
+            }
             // The signed file holds the applied redactions: the next Save writes in place.
             app.clear_redaction_counts(doc_id);
             // Then its postSign scripts; what they change is a change after signing, to save.
@@ -632,19 +685,21 @@ impl PdfCraftApp {
     /// Sign as ▸ Choose image…: answered only into the signing dialog that asked.
     pub(crate) fn pick_sign_graphic_image(&mut self) {
         let request = PickRequest::open(FilePurpose::SignGraphic.key()).filter(tl!("Image"), &["png", "jpg", "jpeg"]);
-        self.pick_first(request, None, |app: &mut Self, _: &egui::Context, path: PathBuf| {
+        self.pick_file(request, None, |app: &mut Self, _: &egui::Context, picked| {
             if app.sign_draft.is_none() {
                 return;
             }
+            let bytes = match app.read_first_picked(picked) {
+                Ok(Some((_, bytes))) => bytes,
+                Ok(None) => return,
+                Err((name, e)) => return app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            };
             // Scanned paper becomes transparent, as for Fill & Sign image signatures.
-            let image = std::fs::File::open(path)
-                .map_err(pdfcraft_engine::signature_image::SignatureImageError::from)
-                .and_then(pdfcraft_engine::SignatureImage::read)
-                .map(|read| {
-                    let [w, h] = read.size();
-                    SignatureImage::new(w as u32, h as u32, read.rgba().to_vec())
-                        .remove_white_background(craft::review::signature::PAPER_CUTOFF, craft::review::signature::PAPER_FEATHER)
-                });
+            let image = pdfcraft_engine::SignatureImage::read(std::io::Cursor::new(bytes)).map(|read| {
+                let [w, h] = read.size();
+                SignatureImage::new(w as u32, h as u32, read.rgba().to_vec())
+                    .remove_white_background(craft::review::signature::PAPER_CUTOFF, craft::review::signature::PAPER_FEATHER)
+            });
             match (image, app.sign_draft.as_mut()) {
                 (Ok(image), Some(d)) => {
                     d.graphic = SignGraphic::Image(image.clone());
@@ -823,6 +878,59 @@ mod tests {
         app.sign_draft = Some(draft);
         let i = app.create_digital_id_in(Some(dir.to_path_buf()))?;
         Ok(PathBuf::from(&app.digital_ids[i].path))
+    }
+
+    /// The first choice was 2048-bit RSA in a browser too, where making it always failed.
+    #[test]
+    fn a_browser_offers_only_keys_it_can_make() {
+        assert_eq!(key_choices(false).count(), KEY_ALGORITHMS.len());
+        assert_eq!(key_choices(true).map(|i| KEY_ALGORITHMS[i].1).collect::<Vec<_>>(), ["p256"]);
+    }
+
+    /// In a browser there is no disk for a digital ID: a new one downloads and stays in memory to sign
+    /// with, the signed copy downloads too, and a file picked later signs as well.
+    #[test]
+    fn a_browser_makes_and_picks_digital_ids_and_downloads_the_signed_copy() {
+        use craft::host::{AppInfo, Host, ScriptedFiles};
+        use std::sync::Arc;
+
+        let files = Arc::new(ScriptedFiles::new().in_browser());
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "contract.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        let mut draft = SignDraft::new(0, None, None, None, &[]);
+        draft.new_id.name = "Grace Hopper".into();
+        draft.new_id.key = KEY_ALGORITHMS.iter().position(|k| k.1 == "p256").unwrap();
+        draft.new_id.password = "secret12".into();
+        draft.new_id.confirm = "secret12".into();
+        app.sign_draft = Some(draft);
+        let made = app.create_digital_id_in(None).unwrap();
+        let p12 = files.file(std::path::Path::new("Grace Hopper.p12")).expect("the new ID downloads");
+        assert!(!kept_between_runs(&app.digital_ids[made].path), "a page's ID is not saved with the settings");
+
+        let sign = |app: &mut PdfCraftApp, selected: usize| {
+            let draft = app.sign_draft.as_mut().unwrap();
+            (draft.selected, draft.password) = (Some(selected), "secret12".into());
+            app.finish_signing(&ctx).unwrap();
+            app.process_picks(&ctx);
+        };
+        sign(&mut app, made);
+        let signed = files.file(std::path::Path::new("contract_signed.pdf")).expect("the signed copy downloads");
+        assert!(signed.windows(10).any(|w| w == b"/ByteRange"), "it holds a signature");
+        let (_, id) = app.active_ids().unwrap();
+        assert_eq!(app.session.get(id).unwrap().path, None, "a download is no file to save over");
+
+        let draft = app.sign_draft.as_mut().unwrap();
+        draft.new_id = NewIdDraft::default();
+        draft.new_id.create = false;
+        draft.new_id.file = "mine.p12".into();
+        draft.new_id.file_password = "secret12".into();
+        draft.new_id.file_bytes = Some(zeroize::Zeroizing::new(p12));
+        let picked = app.import_digital_id().unwrap();
+        assert_eq!(app.digital_ids[picked].path, "memory:mine.p12");
+        assert!(app.remove_digital_id(picked));
+        assert!(app.memory_ids.keys().all(|k| k != "memory:mine.p12"), "removing it forgets the key");
     }
 
     #[test]

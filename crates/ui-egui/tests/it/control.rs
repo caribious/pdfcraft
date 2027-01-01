@@ -2316,6 +2316,19 @@ fn format_text_size_field_keeps_room_for_its_value() {
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
 }
 
+/// Format text has no list buttons: lists can't be made yet, so they were always disabled. The
+/// alignment menu beside them stays.
+#[test]
+fn format_text_has_no_list_buttons() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.command", json!({"id": "edit.text"}));
+    h.run_steps(6);
+    assert!(h.query_by_label_contains("Alignment").is_some(), "the alignment menu stays");
+    for gone in ["Bulleted list", "Numbered list"] {
+        assert!(h.query_by_label_contains(gone).is_none(), "{gone} is not shown");
+    }
+}
+
 #[test]
 fn one_control_escape_closes_a_focused_find_query() {
     let (mut h, c) = harness();

@@ -10,8 +10,8 @@
 
 use craft_pdf::interpret::font::Glyph;
 use craft_pdf::interpret::{
-    BlendMode, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint, PathDrawMode,
-    SoftMask, interpret_page,
+    BlendMode, CacheKey, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint,
+    PathDrawMode, SoftMask, interpret_page,
 };
 use craft_pdf::syntax::Pdf;
 use kurbo::{Affine, BezPath, Rect, Shape};

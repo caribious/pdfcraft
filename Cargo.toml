@@ -227,3 +227,7 @@ vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 
 # END port-kit framework patch
+
+# CaribiPDF: the Format text panel without the list buttons it can't apply (vendor/README.md).
+[patch."https://github.com/storytold/craft-libs"]
+craft-text = { path = "vendor/craft-text" }

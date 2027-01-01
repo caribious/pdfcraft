@@ -40,7 +40,7 @@ fn main() {
                         .limits(limits)
                         .page_saves(craft_web_host::files::page_save);
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
-                        .files(Arc::new(files))
+                        .files(Arc::new(pdfcraft_ui_egui::page_files::PageFiles::new(Arc::new(files))))
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));

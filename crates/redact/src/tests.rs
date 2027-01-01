@@ -5561,7 +5561,7 @@ fn saved(doc: &Document) -> (Document, Vec<u8>) {
     let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), pdfcraft_render::RenderConfig::default());
     let page = renderer.render(pdfcraft_render::RenderRequest { page: 1, scale: 1.0, ..Default::default() });
     assert!(page.error.is_none(), "{:?}", page.error);
-    (Document::open(bytes).unwrap(), page.rgba.to_vec())
+    (Document::open(bytes.into()).unwrap(), page.rgba.to_vec())
 }
 
 /// A removed thumbnail that an unchanged page still shows stays, however the page comes to draw
@@ -9234,4 +9234,28 @@ fn an_image_on_data_in_another_file_is_removed_whole() {
         assert_eq!((report.images_cleared, report.images_removed), (0, 0), "{dict}");
         assert!(content(&doc, 0).contains("/Im Do"), "{dict}: {}", content(&doc, 0));
     }
+}
+
+/// A bitmap font from a bank's print stream: glyph units are the page's own (`/FontMatrix` 1 0 0 1),
+/// shown at size 0.24 for 300 dots per inch.
+#[test]
+fn a_word_in_a_bitmap_font_with_an_identity_matrix_is_redacted() {
+    let t3 = b"<< /Type /Font /Subtype /Type3 /Name /F1 /FontBBox [0 0 30 40] /FontMatrix [1 0 0 1 0 0] \
+        /FirstChar 65 /LastChar 66 /Widths [30 30] /Encoding << /Type /Encoding /Differences [65 /A /B] >> \
+        /CharProcs << /A 6 0 R /B 6 0 R >> >>";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 0.24 Tf 10 100 Td (AAABBB) Tj ET"),
+        t3.to_vec(),
+        stream("", b"30 0 0 0 30 40 d1\n0 0 30 40 re f\n"),
+    ]);
+    // Three glyphs of 30 × 0.24 = 7.2 points each.
+    mark(&mut doc, 0, &[[10.0, 99.0, 31.5, 110.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!(report.glyphs, 3, "{report:?}");
+    let c = content(&doc, 0);
+    assert!(c.contains("(BBB)") && !c.contains("(AAA"), "{c}");
+    assert_eq!(under(&mut doc, 0, &[[31.7, 99.0, 53.0, 110.0]]), 3, "the letters after it stay where they were: {c}");
 }

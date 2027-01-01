@@ -1,0 +1,92 @@
+// CaribiPDF web e2e: files in and out of the browser. Every export downloads a real file of its
+// kind, an image and an attachment picked from the computer land in the document, and a digital
+// signature made here verifies. A browser has no picker for where to save; until 31-12-2026 all of
+// these answered with an error instead. Usage as run.mjs.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { HERE, OUT, check, cli, sleep, start } from "./harness.mjs";
+
+const fixture = join(HERE, "proefafschrift.pdf");
+const h = await start(fixture);
+const { s, c, js, api, input, state, until, step, open, download, finish } = h;
+
+// Files the page asks for are given to it as if the user picked them.
+let choose = null;
+await s("Page.setInterceptFileChooserDialog", { enabled: true });
+await s("DOM.enable");
+c.on((m) => {
+  if (m.method !== "Page.fileChooserOpened") return;
+  const file = choose; choose = null;
+  if (file) s("DOM.setFileInputFiles", { files: [file], backendNodeId: m.params.backendNodeId }).catch((e) => console.log("choose:", e.message));
+});
+const widgets = async (query) => (await api("ui.inspect", query ? { query } : {})).widgets ?? [];
+const find = async (role, label) => (await widgets(label)).find((w) => w.role === role && w.label === label && w.rect);
+const press = async (role, label) => {
+  const w = await until(`${role} ${label}`, () => find(role, label), 8000);
+  await input("ui.click", { x: (w.rect[0] + w.rect[2]) / 2, y: (w.rect[1] + w.rect[3]) / 2 });
+  await sleep(500);
+};
+const fill = async (label, text) => {
+  const w = await until(`field ${label}`, async () => (await widgets(label)).find((x) => /Input$/.test(x.role) && x.label === label && x.rect), 8000);
+  await input("ui.click", { x: (w.rect[0] + w.rect[2]) / 2, y: (w.rect[1] + w.rect[3]) / 2 }); await sleep(250);
+  await input("ui.key", { key: "A", modifiers: { command: true } });
+  await input("ui.type", { text }); await sleep(250);
+};
+const saved = async (name) => { const f = join(OUT, name); writeFileSync(f, readFileSync(await download("file.save_as"))); return f; };
+
+await step("open", async () => { await open(); await sleep(1000); });
+
+for (const [cmd, what, holds] of [
+  ["export.docx", "Word", (b) => b.subarray(0, 2).toString() === "PK" && b.includes("word/document.xml")],
+  ["export.pptx", "PowerPoint", (b) => b.subarray(0, 2).toString() === "PK" && b.includes("ppt/presentation.xml")],
+  ["export.html", "HTML", (b) => /<html/i.test(b.toString("utf8")) && b.length > 500],
+  ["export.rtf", "RTF", (b) => b.subarray(0, 5).toString() === "{\\rtf"],
+]) await step(`export to ${what}`, async () => {
+  const bytes = readFileSync(await download(cmd));
+  check(`export to ${what} downloads a ${what} file`, holds(bytes), `${bytes.length} bytes`);
+});
+
+await step("attach a file", async () => {
+  const note = join(OUT, "notitie.txt");
+  writeFileSync(note, "bijlage uit de browser");
+  choose = note;
+  await api("ui.command", { id: "edit.attach" }, true);
+  await until("the attachment", async () => (await widgets("notitie.txt")).length > 0 || /ttach/.test((await state()).notice || ""), 8000);
+  const pdf = readFileSync(await saved("met-bijlage.pdf"));
+  check("a picked file is attached to the PDF", pdf.includes("notitie.txt") || pdf.includes("EmbeddedFile"));
+});
+
+await step("add an image", async () => {
+  // A 60 × 40 red picture.
+  const png = await js(`const c = document.createElement("canvas"); c.width = 60; c.height = 40; const g = c.getContext("2d"); g.fillStyle = "#ff0000"; g.fillRect(0, 0, 60, 40); return c.toDataURL("image/png").split(",")[1];`);
+  const image = join(OUT, "logo.png");
+  writeFileSync(image, Buffer.from(png, "base64"));
+  const before = (readFileSync(join(OUT, "met-bijlage.pdf"), "latin1").match(/\/Subtype\s*\/Image/g) ?? []).length;
+  choose = image;
+  await api("ui.command", { id: "edit.image" }, true);
+  await sleep(2500);
+  // Where it asks for a place, the middle of the page is one.
+  const r = (await state()).active.pages_on_screen[0].rect;
+  await input("ui.click", { x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 }); await sleep(1000);
+  const after = (readFileSync(await saved("met-beeld.pdf"), "latin1").match(/\/Subtype\s*\/Image/g) ?? []).length;
+  check("a picked image is in the PDF", after === before + 1, `${before} → ${after} images`);
+});
+
+await step("sign", async () => {
+  await api("ui.command", { id: "sign.certify_invisible" }); await sleep(600);
+  await fill("Name", "Proef Tekenaar");
+  await fill("Password", "geheim123");
+  await fill("Confirm Password", "geheim123");
+  await h.shot("ondertekenen");
+  const id = await download(null, "the digital ID", () => press("Button", "Save"));
+  check("a new digital ID downloads", readFileSync(id)[0] === 0x30, `${readFileSync(id).length} bytes`);
+  await until("the ID to choose", () => find("Button", "Continue"), 8000);
+  await press("Button", "Continue");
+  await fill("Digital ID password", "geheim123");
+  const signed = join(OUT, "ondertekend.pdf");
+  writeFileSync(signed, readFileSync(await download(null, "the signed PDF", () => press("Button", "Sign"))));
+  const report = cli([{ tool: "doc_open", args: { path: signed } }, { tool: "sign_list", args: { doc: 1 } }]);
+  check("the signed PDF verifies", /Proef Tekenaar/.test(JSON.stringify(report.steps[1])) && /has not been modified since this signature/.test(JSON.stringify(report.steps[1])), JSON.stringify(report.steps[1]).slice(0, 200));
+});
+
+finish();

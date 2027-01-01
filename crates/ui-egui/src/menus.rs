@@ -484,14 +484,16 @@ impl PdfCraftApp {
     }
 
     /// View ▸ Tools: the All tools groups, each a submenu of its ready tools that no other menu
-    /// lists, sections apart.
+    /// lists, sections apart. A tool two groups share (Stamp, also under Add comments) is in the first
+    /// one's submenu, and a group left with nothing has none.
     fn tools_menu(&self, used: &[&str], mac: bool, windows: bool) -> Vec<Node> {
+        let mut seen: Vec<&str> = Vec::new();
         TOOL_GROUPS
             .iter()
             .filter(|g| g.availability == Availability::Ready)
-            .map(|group| {
+            .filter_map(|group| {
                 let mut nodes = Vec::new();
-                let mut seen: Vec<&str> = Vec::new();
+                let before = seen.len();
                 for section in group.sections {
                     nodes.push(Node::Separator);
                     for tool in section.items.iter().filter(|t| t.availability == Availability::Ready) {
@@ -506,7 +508,7 @@ impl PdfCraftApp {
                         }
                     }
                 }
-                Node::submenu(tl!(group.label), nodes)
+                (seen.len() > before).then(|| Node::submenu(tl!(group.label), nodes))
             })
             .collect()
     }
@@ -641,9 +643,8 @@ mod tests {
         let items = bar.items();
         let mut keys: Vec<String> = items.iter().map(|it| it.command.key()).collect();
         keys.sort();
-        let count = keys.len();
-        keys.dedup();
-        assert_eq!(keys.len(), count, "no command is listed twice");
+        let twice: Vec<&String> = keys.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();
+        assert!(twice.is_empty(), "no command is listed twice: {twice:?}");
         for spec in commands::COMMANDS.iter().filter(|s| s.menu.is_some()) {
             if spec.id == "file.open_recent" {
                 continue; // A submenu of the recent files.

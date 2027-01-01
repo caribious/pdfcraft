@@ -52,7 +52,7 @@ function serve(dir, fixture) {
 async function chrome() {
   const profile = join(OUT, "profile");
   const proc = spawn(CHROME, [
-    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
+    "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--disable-component-update", "--disable-background-networking",
     "--no-default-browser-check", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--window-size=1400,900", "about:blank",
   ], { stdio: "ignore" });
   const portFile = join(profile, "DevToolsActivePort");
@@ -107,12 +107,13 @@ export async function start(fixture) {
   await s("Emulation.setFocusEmulationEnabled", { enabled: true });
   await c.send("Browser.setDownloadBehavior", { behavior: "allowAndName", downloadPath: DOWNLOADS, eventsEnabled: true });
 
-  const js = async (expr) => {
-    const r = await s("Runtime.evaluate", { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true });
+  // `click`: as if the user just clicked, which a browser asks before it shows a file picker.
+  const js = async (expr, click = false) => {
+    const r = await s("Runtime.evaluate", { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, userGesture: click });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   };
-  const api = (method, params = {}) => js(`return await pdfcraft.request(${JSON.stringify(method)}, ${JSON.stringify(params)});`);
+  const api = (method, params = {}, click = false) => js(`return await pdfcraft.request(${JSON.stringify(method)}, ${JSON.stringify(params)});`, click);
   // Input can be cancelled while the app settles (focus moves when OCR ends): try again.
   const input = async (method, params = {}) => {
     for (let i = 0; ; i++) {
@@ -155,11 +156,12 @@ export async function start(fixture) {
     }
     return until("the document", async () => { const st = await state(); return st.documents.length === 1 && st.active?.pages_on_screen?.length && st; });
   };
-  /// The download a command (`file.save`, `file.save_as`) gives: its path once it is whole.
-  const download = async (cmd, label = cmd) => {
+  /// The download a command (`file.save`, `file.save_as`), or what `act` does, gives: its path once
+  /// it is whole.
+  const download = async (cmd, label = cmd, act = () => api("ui.command", { id: cmd })) => {
     // Watch the download folder itself: Chrome's progress events don't always come.
     const seen = new Set(existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []);
-    await api("ui.command", { id: cmd });
+    await act();
     // Chrome writes to a temporary file (a dot name, or .crdownload) and renames it when the
     // download is whole: only a file that is still there, the same size, a moment later is it.
     const guid = await until(`${label}'s download`, async () => {
@@ -191,8 +193,9 @@ export function buildOf(dir) {
 /// Notes in dist/e2e-groen/<test>.json that this test passed on the local build `dir`, or takes
 /// the note away when it failed. upload.sh puts a build live only with a note for it from every
 /// test. A run against a site (no `dir`) proves nothing about a local build and leaves no note.
-function proof(dir, green) {
-  if (!dir) return;
+export function proof(dir, green) {
+  // Some of the steps prove nothing about the rest.
+  if (!dir || process.env.ONLY || process.env.PART) return;
   const test = basename(process.argv[1], ".mjs");
   const file = join(REPO, "dist/e2e-groen", `${test}.json`);
   mkdirSync(dirname(file), { recursive: true });

@@ -104,6 +104,7 @@ mod frame_guard;
 mod hooks;
 pub(crate) mod icons;
 pub(crate) mod notices;
+pub mod page_files;
 mod persist;
 mod platform;
 #[cfg(not(target_arch = "wasm32"))]
@@ -643,6 +644,9 @@ pub struct PdfCraftApp {
     pub(crate) presign: Option<(DocId, usize)>,
     /// Digital ID files the user has created or added.
     pub digital_ids: Vec<DigitalIdEntry>,
+    /// The `.p12` files behind the `memory:` entries of [`Self::digital_ids`], where there is no
+    /// disk to keep them on (a browser): gone when the page closes, still under their passwords.
+    pub(crate) memory_ids: std::collections::BTreeMap<String, zeroize::Zeroizing<Vec<u8>>>,
     /// Signatures panel: expanded entries (field names).
     pub sig_open: craft::ui::list::OpenSet<String>,
     /// Accessibility Checker: options, the last check, and rules skipped by hand.

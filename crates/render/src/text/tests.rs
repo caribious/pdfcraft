@@ -4494,3 +4494,53 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// A bank's 300 dpi bitmap font: glyph units are pixels (`/FontMatrix` 1 0 0 1) and size 0.24 is
+/// 72 / 300. Its letters' boxes were 0.24 points high, a hairline, so selecting, highlighting and
+/// redacting them covered nothing. They are as high as the letters drawn, every letter of a font
+/// alike, and a smaller font on the same line keeps its own height.
+#[test]
+fn letters_of_a_bitmap_font_in_pixel_units_have_their_drawn_height() {
+    let font = |h: u32, x: u32| {
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 30 {h}] /FontMatrix [1 0 0 1 0 0] /FirstChar 65 /LastChar 66 /Widths [30 30] \
+             /Encoding << /Differences [65 /A /B] >> /CharProcs << /A {x} 0 R /B {} 0 R >> >>",
+            x + 1
+        )
+    };
+    let stream = |b: &str| format!("<< /Length {} >>\nstream\n{b}\nendstream", b.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 8 0 R >> >> >>".to_string(),
+        stream("BT /F1 0.24 Tf 10 50 Td (ABA) Tj ET BT /F2 0.24 Tf 200 50 Td (AB) Tj ET BT /F1 0.24 Tf 10 20 Td (B) Tj ET"),
+        font(30, 6),
+        stream("30 0 0 0 25 30 d1 0 0 25 30 re f"),
+        // The second letter is low, as an "x" is.
+        stream("30 0 0 0 25 15 d1 0 0 25 15 re f"),
+        font(20, 9),
+        stream("30 0 0 0 25 20 d1 0 0 25 20 re f"),
+        stream("30 0 0 0 25 10 d1 0 0 25 10 re f"),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF", objects.len() + 1).as_bytes());
+    let text = extract_page(&Pdf::new(bytes).unwrap(), 0, &InterpreterSettings::default()).unwrap();
+    let boxes: Vec<(f32, [f32; 4])> = text.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| (g.rect[3] - g.rect[1], g.rect)).collect();
+    assert_eq!(boxes.len(), 6, "{boxes:?}");
+    // 1.35 times the tallest letter: 30 and 20 pixels of 0.24 points.
+    for (height, rect) in &boxes {
+        let expected = if rect[0] >= 199.0 { 20.0 } else { 30.0 } * 0.24 * 1.35;
+        assert!((height - expected).abs() < 0.05, "{height} for {expected}: {rect:?}");
+        assert!((rect[2] - rect[0] - 7.2).abs() < 0.01, "the width is the advance: {rect:?}");
+    }
+}

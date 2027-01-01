@@ -16,6 +16,15 @@ Review upstream changes before replacing the snapshot and run the lifecycle and 
 | [LICENSE-MIT](edit-session/LICENSE-MIT) | `665a942f9317a358930b470ad522a22a58ff6c346db0395463ec84dd3e19d775` |
 | [LICENSE-APACHE](edit-session/LICENSE-APACHE) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
+## craft-text
+
+CaribiPDF only. `crates/text` of [craft-libs](https://github.com/storytold/craft-libs) at
+`6dc4623c5cd93888bba2a22743e715eee46ae3df`, the revision the root manifest pins, without its `tests` directory.
+Two changes: `Cargo.toml` writes out the workspace's keys, and `src/ui/character/format_text.rs` leaves out a
+list button the app reports as unsupported instead of drawing it disabled (`format_text_has_no_list_buttons`).
+**When a merge moves the craft-libs revision, copy the crate again from that revision and redo both changes,
+or drop the patch once PdfCraft makes lists.**
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit

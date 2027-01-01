@@ -411,3 +411,41 @@ fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
     let c = app.compare.as_ref().unwrap();
     assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
 }
+
+/// With one document open the dialog had no older file to offer, only "(missing)", and no way to
+/// choose one: the file is asked for first.
+#[test]
+fn compare_with_one_document_open_asks_for_the_older_file() {
+    use craft::host::{Picked, ScriptedFiles};
+    let s = Session::new();
+    let v1 = s.create_from_text("t", "Delivery within five days.").unwrap().to_vec();
+    let v2 = s.create_from_text("t", "Delivery within three days.").unwrap().to_vec();
+    let on_disk = std::env::temp_dir().join(format!("pdfcraft-compare-{}", std::process::id())).join("v1.pdf");
+    std::fs::create_dir_all(on_disk.parent().unwrap()).unwrap();
+    std::fs::write(&on_disk, &v1).unwrap();
+    for browser in [false, true] {
+        let files = if browser {
+            ScriptedFiles::answering([Picked::Contents(vec![("v1.pdf".into(), v1.clone())])]).in_browser()
+        } else {
+            ScriptedFiles::answering([Picked::Paths(vec![on_disk.clone()])])
+        };
+        let (files, v2) = (std::sync::Arc::new(files), v2.clone());
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::app_with_files(files);
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "v2.pdf", None, v2).unwrap();
+            app
+        });
+        h.run_steps(4);
+        assert!(h.execute("doc.compare"));
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files");
+        h.get_by_label("Compare").click();
+        h.run_steps(3);
+        assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("1 difference found"), "in a browser: {browser}");
+        let id = h.state().active_ids().unwrap().1;
+        assert_eq!(h.state().session.get(id).unwrap().name, "v2.pdf", "the new file stays in front");
+    }
+    std::fs::remove_dir_all(on_disk.parent().unwrap()).unwrap();
+}

@@ -145,8 +145,6 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         row("square-dashed-mouse-pointer", tl!("Set page boxes"), Some(Act::Command("page.boxes")), true, false, true),
         row("crop", tl!("Crop pages"), Some(Act::Command("page.crop")), true, false, false),
         row("maximize", tl!("Scale pages"), Some(Act::Command("page.scale")), true, false, false),
-        row("presentation", tl!("Page transitions"), Some(Act::Command("page.transitions")), true, true, false),
-        row("file-text", tl!("Page templates"), None, true, true, false),
         row("printer", tl!("Print pages"), Some(Act::Command("print.dialog")), true, false, false),
         row("tag", tl!("Page labels"), Some(Act::Command("page.number")), true, false, true),
         row("info", tl!("Page properties"), Some(Act::Command("page.properties")), true, false, false),

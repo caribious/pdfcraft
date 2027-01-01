@@ -10,7 +10,7 @@
 #   ALLES=1 bash upload.sh [zip]   alles opnieuw, zonder vergelijken
 # Het stopt, vóór er iets naar R2 gaat, als:
 #   * het pakket niet de bouw in dist/web is (package.sh mislukt of vergeten: dan zou een oud pakket live gaan);
-#   * een van de browsertests (e2e/run.mjs, e2e/afschrift.mjs) niet groen is gedraaid op precies deze bouw.
+#   * een van de browsertests (e2e/run.mjs, afschrift.mjs, bestanden.mjs, functies.mjs) niet groen is gedraaid op precies deze bouw.
 #     Een geslaagde lokale run laat een briefje achter in dist/e2e-groen/, een mislukte haalt het weg.
 #   ZONDER_TESTS=1 bash upload.sh [zip]   beide controles overslaan (een oudere versie terugzetten)
 set -euo pipefail
@@ -41,7 +41,7 @@ else
     echo "  Draai eerst: bash packaging/web/package.sh --skip-build (rustup in PATH), en kijk of het slaagt." >&2
     exit 1
   fi
-  for t in run afschrift; do
+  for t in run afschrift bestanden functies; do
     GETEST="$(bouw "$DIST/e2e-groen/$t.json")"
     if [ "$GETEST" != "$PAKKET" ]; then
       echo "STOP: browsertest $t.mjs is niet groen gedraaid op deze bouw." >&2

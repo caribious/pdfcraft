@@ -1465,6 +1465,8 @@ mod tests {
             up: [0.0, 12.0],
             confidence: None,
             source: "ocrs".into(),
+            bold: false,
+            look: Default::default(),
         };
         let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
         app.ocr_run = Some(run_of(app, automatic, false));

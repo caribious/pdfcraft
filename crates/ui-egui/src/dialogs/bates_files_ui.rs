@@ -97,7 +97,7 @@ fn dialog(fields: &mut DialogFields, open: Vec<PathBuf>) -> ParamDialog<'_> {
     let first = request.format.check().ok().map(|()| request.format.label(request.format.start));
     let positions = POSITIONS.iter().enumerate().map(|(i, name)| (i.to_string(), tl!(name).into())).collect();
     let places = vec![("beside".to_owned(), tl!("Beside each original").into()), ("folder".to_owned(), tl!("In a folder I choose").into())];
-    let params = vec![
+    let mut params = vec![
         Param::files("files", tl!("Files, numbered in this order")).open_files(open),
         Param::new("prefix", tl!("Prefix"), ParamKind::text("")),
         Param::new("start", tl!("Start number"), ParamKind::int(Some(1), None, 1)),
@@ -105,8 +105,11 @@ fn dialog(fields: &mut DialogFields, open: Vec<PathBuf>) -> ParamDialog<'_> {
         Param::new("suffix", tl!("Suffix"), ParamKind::text("")),
         Param::new("position", tl!("Position"), ParamKind::choice(positions, Some("5".into()))),
         Param::new("ending", tl!("Copy name ending"), ParamKind::text("_Bates")),
-        Param::new("place", tl!("Save copies"), ParamKind::choice(places, Some("beside".into()))),
     ];
+    // A browser downloads the copies: there is no folder to choose.
+    if cfg!(not(target_arch = "wasm32")) {
+        params.push(Param::new("place", tl!("Save copies"), ParamKind::choice(places, Some("beside".into()))));
+    }
     let shown = refusal.clone();
     let mut dialog = ParamDialog::new(KEY, tl!("Add Bates Numbering to Files"), params)
         .values(Bind::bound(fields))

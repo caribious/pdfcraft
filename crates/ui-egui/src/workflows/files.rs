@@ -35,6 +35,8 @@ pub enum FilePurpose {
     SignGraphic,
     /// Sign ▸ where the signed copy is saved.
     SignedCopy,
+    /// Compare files ▸ the older version, when no other document is open.
+    CompareOld,
 }
 
 impl FilePurpose {
@@ -52,6 +54,7 @@ impl FilePurpose {
             Self::DigitalId => "sign.digital_id",
             Self::SignGraphic => "sign.graphic",
             Self::SignedCopy => "sign.signed_copy",
+            Self::CompareOld => "compare.old",
         }
     }
 
@@ -423,6 +426,11 @@ impl PdfCraftApp {
                 }
                 self.redact_search.words = pdfcraft_engine::redact_word_list(&pdfcraft_engine::decode_text(&bytes)).join("\n");
                 self.redact_search.mode = crate::redact_ui::SearchMode::Words;
+            }
+            FilePurpose::CompareOld => {
+                if let Some((name, bytes)) = files.into_iter().next() {
+                    self.compare_with(ctx, &name, bytes);
+                }
             }
             // Picked by the signing tools with their own requests.
             FilePurpose::DigitalId | FilePurpose::SignGraphic | FilePurpose::SignedCopy => {}
@@ -821,6 +829,27 @@ impl PdfCraftApp {
             Picked::Contents(files) => Ok(files),
             _ => Ok(Vec::new()),
         }
+    }
+
+    /// The first file a pick answered: a path read from the disk, or the contents a browser gave.
+    pub(crate) fn read_first_picked(&self, picked: Picked) -> Result<Option<(String, Vec<u8>)>, Unread> {
+        match picked {
+            Picked::Paths(paths) => {
+                let Some(path) = paths.into_iter().next() else { return Ok(None) };
+                let name = name_of(&path);
+                std::fs::read(&path).map(|bytes| Some((name.clone(), bytes))).map_err(|e| (name, e.to_string()))
+            }
+            Picked::Contents(files) => Ok(files.into_iter().next()),
+            _ => Ok(None),
+        }
+    }
+
+    /// Writes a file at the path a save was answered with; in a browser it downloads instead.
+    pub(crate) fn write_chosen(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+        if self.host.files().browser_saves() {
+            return self.host.files().write(path, bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|e| e.to_string());
+        }
+        craft::atomic::atomic_write(path, bytes).map_err(|e| e.to_string())
     }
 
     /// Prepare a form ▸ Import data: XFDF, FDF, XML, CSV or text.

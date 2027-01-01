@@ -253,9 +253,7 @@ impl PdfCraftApp {
             }),
             sign_graphic: Some(self.sign_graphic.clone()),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
-            digital_ids: Some(
-                self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
-            ),
+            digital_ids: Some(self.digital_ids.iter().filter(|e| crate::sign_ui::kept_between_runs(&e.path)).cloned().collect()),
             trusted: Some(trusted),
             custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),

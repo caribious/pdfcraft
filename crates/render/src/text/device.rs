@@ -1,6 +1,6 @@
 use super::layout::{Flow, along_baseline, arrange_flow, compatible, continues, from_upright, to_upright, union, unrolled};
 use super::{
-    Affine, BezPath, BlendMode, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
+    Affine, BezPath, BlendMode, CacheKey, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
     InterpreterWarning, PageText, Paint, PathDrawMode, Pdf, Rect, Shape, SoftMask, TextFilter, TextGlyph, TransformExt, interpret_page,
 };
 
@@ -50,6 +50,58 @@ pub(super) struct TextDevice {
     partial_replacement: bool,
     /// What is left of [`MAX_ACTUAL_TEXT`] for this page.
     actual_budget: usize,
+    /// The glyphs of bitmap fonts whose em box says nothing about their height, for [`Self::finish`].
+    oversized: Vec<Oversized>,
+    /// How far each such glyph (by its cache key, which holds its font) is drawn below and above
+    /// its baseline, in the units of its transform; `None` for one that draws nothing.
+    drawn_heights: HashMap<u128, Option<(f64, f64)>>,
+}
+
+/// An advance of this many thousandths of an em is no em's: the font's units are pixels or points,
+/// its size a scale (a 300 dpi bitmap font with the identity `/FontMatrix`, shown at size 0.24).
+/// The widest letters and dashes of real fonts stay at two ems.
+const OVERSIZED_ADVANCE: f64 = 2500.0;
+
+/// A glyph of `TextDevice::glyphs` with an [`OVERSIZED_ADVANCE`]: which, its glyph in its font, its
+/// transform and its advance.
+struct Oversized {
+    at: usize,
+    key: u128,
+    t: Affine,
+    advance: f64,
+}
+
+/// Collects the box of what a glyph procedure draws, in the space `t` maps to view space.
+struct Extent {
+    to_glyph: Affine,
+    drawn: Option<Rect>,
+}
+
+impl Extent {
+    fn add(&mut self, b: Rect) {
+        let b = self.to_glyph.transform_rect_bbox(b);
+        if b.is_finite() {
+            self.drawn = Some(self.drawn.map_or(b, |d| d.union(b)));
+        }
+    }
+}
+
+impl<'a> Device<'a> for Extent {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'a>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn draw_path(&mut self, path: &BezPath, transform: Affine, _: &Paint<'a>, _: &PathDrawMode) {
+        if let Some(b) = control_box(path, transform) {
+            self.add(b);
+        }
+    }
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+    fn draw_glyph(&mut self, _: &Glyph<'a>, _: Affine, _: Affine, _: &Paint<'a>, _: &GlyphDrawMode) {}
+    fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
+        self.add(transform.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()))));
+    }
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -336,6 +388,58 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
+            oversized: Vec::new(),
+            drawn_heights: HashMap::new(),
+        }
+    }
+
+    /// Gives the glyphs of bitmap fonts in pixel units a box as high as their letters: one em of a
+    /// font shown at size 0.24 is a hairline, which selected, marked and redacted nothing. The
+    /// height is the font's, not the letter's, as for every other font: that of all its letters on
+    /// the page. A string is in one font, so letters that follow one another share theirs, and so do
+    /// strings with a letter in common.
+    fn size_oversized(&mut self) {
+        let glyphs = std::mem::take(&mut self.oversized);
+        let mut group: Vec<usize> = (0..glyphs.len()).collect();
+        fn root(group: &mut [usize], mut i: usize) -> usize {
+            while group[i] != i {
+                group[i] = group[group[i]];
+                i = group[i];
+            }
+            i
+        }
+        let mut first: HashMap<u128, usize> = HashMap::new();
+        for (i, g) in glyphs.iter().enumerate() {
+            let same = *first.entry(g.key).or_insert(i);
+            let (a, b) = (root(&mut group, same), root(&mut group, i));
+            group[b] = a;
+            if let Some(before) = i.checked_sub(1).map(|k| &glyphs[k]) {
+                let (end, start) = (before.t * kurbo::Point::new(before.advance, 0.0), g.t * kurbo::Point::ORIGIN);
+                let [a, b, ..] = g.t.as_coeffs();
+                if before.at + 1 == g.at && (end - start).hypot() < 0.001 * g.advance * a.hypot(b) {
+                    let (a, b) = (root(&mut group, i - 1), root(&mut group, i));
+                    group[b] = a;
+                }
+            }
+        }
+        let mut heights: HashMap<usize, (f64, f64)> = HashMap::new();
+        for (i, g) in glyphs.iter().enumerate() {
+            if let Some(Some((lo, hi))) = self.drawn_heights.get(&g.key) {
+                let h = heights.entry(root(&mut group, i)).or_insert((0.0, 0.0));
+                *h = (h.0.min(*lo), h.1.max(*hi));
+            }
+        }
+        for (i, g) in glyphs.iter().enumerate() {
+            let Some(&(lo, hi)) = heights.get(&root(&mut group, i)).filter(|h| h.1 > 0.0) else { continue };
+            let Some((_, _, glyph)) = self.glyphs.get_mut(g.at) else { continue };
+            // Room above the capitals and below the baseline, as an em box has.
+            let (lo, hi) = (lo.min(-0.25 * hi), 1.1 * hi);
+            let corners = [(0.0, lo), (g.advance, lo), (g.advance, hi), (0.0, hi)].map(|(x, y)| g.t * kurbo::Point::new(x, y));
+            let b = Rect::from_points(corners[0], corners[2]).union_pt(corners[1]).union_pt(corners[3]);
+            if b.is_finite() && b.width() <= MAX_GLYPH_EXTENT && b.height() <= MAX_GLYPH_EXTENT {
+                glyph.rect = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
+                glyph.quad = corners.map(|p| [p.x as f32, p.y as f32]);
+            }
         }
     }
 
@@ -427,6 +531,7 @@ impl TextDevice {
     /// replacement, so the two read alike and line layout drops the copy as a redraw.
     pub(super) fn finish(&mut self) {
         self.end_actual_text(false);
+        self.size_oversized();
         if self.replaced.is_empty() {
             return;
         }
@@ -571,7 +676,7 @@ impl<'a> Device<'a> for TextDevice {
         self.clips.push(visible);
     }
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
-    fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, _: &Paint<'a>, mode: &GlyphDrawMode) {
+    fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: Affine, glyph_transform: Affine, paint: &Paint<'a>, mode: &GlyphDrawMode) {
         if self.excluded_depth.is_some() || (self.filter.images && matches!(mode, GlyphDrawMode::Invisible)) {
             self.actual_filtered |= self.actual.is_some();
             return;
@@ -647,6 +752,19 @@ impl<'a> Device<'a> for TextDevice {
         {
             self.actual_cropped |= replaced && outside_crop;
             return;
+        }
+        if !replaced
+            && advance > OVERSIZED_ADVANCE
+            && let Glyph::Type3(g) = glyph
+            && t.determinant().abs() > f64::MIN_POSITIVE
+        {
+            let key = g.cache_key();
+            self.drawn_heights.entry(key).or_insert_with(|| {
+                let mut extent = Extent { to_glyph: t.inverse(), drawn: None };
+                g.interpret(&mut extent, transform, glyph_transform, paint);
+                extent.drawn.map(|d| (d.y0, d.y1))
+            });
+            self.oversized.push(Oversized { at: self.glyphs.len(), key, t, advance });
         }
         let length = dx.hypot(dy);
         let direction = if length.is_finite() && length > 0.0 { [dx / length, dy / length] } else { [1.0, 0.0] };

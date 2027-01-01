@@ -77,11 +77,15 @@ fn option_key(id: DocId) -> String {
 }
 
 /// Opens the Compare Files dialog: the older version among the other open documents, the active file
-/// as the new one, and the pages to compare.
+/// as the new one, and the pages to compare. With no other document open, it asks for the file first.
 pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((active_i, new)) = app.active_ids() else { return };
     let others: Vec<(String, String)> =
         app.views.iter().filter(|v| v.id != new).filter_map(|v| app.session.get(v.id).map(|d| (option_key(d.id), d.name.clone()))).collect();
+    if others.is_empty() {
+        app.pick_files(crate::files::FilePurpose::CompareOld, false);
+        return;
+    }
     let old = app.compare_old.map(option_key).filter(|key| others.iter().any(|(k, _)| k == key)).or_else(|| others.first().map(|(k, _)| k.clone()));
     let new_name = app.session.get(new).map(|d| d.name.clone()).unwrap_or_default();
     let count = app.views.get(active_i).map_or(0, |v| v.page_count());
@@ -117,6 +121,22 @@ pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
             .footer_note(tl!("Text is compared word by word; the differences are shown on the new file.").to_string())
     });
     crate::dialogs::host::open(app, dialog);
+}
+
+impl PdfCraftApp {
+    /// The older version picked: it opens behind the active document, and the dialog offers it. A
+    /// file that asks for its password first is opened by that prompt; Compare then finds it open.
+    pub(crate) fn compare_with(&mut self, ctx: &egui::Context, name: &str, bytes: Vec<u8>) {
+        let before: Vec<DocId> = self.views.iter().map(|v| v.id).collect();
+        if let Err(e) = self.open_bytes_with_focus(ctx, name, None, bytes, false) {
+            self.notify(e);
+            return;
+        }
+        if let Some(old) = self.views.iter().map(|v| v.id).find(|id| !before.contains(id)) {
+            self.compare_old = Some(old);
+            open_compare_dialog(self, ctx);
+        }
+    }
 }
 
 /// Once per frame: when the Compare Files dialog answered OK, runs the comparison it asked for.

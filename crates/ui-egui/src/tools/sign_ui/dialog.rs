@@ -155,14 +155,19 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
         app.remove_digital_id(i);
     }
     if asked.browse {
-        app.pick_first(
+        app.pick_file(
             PickRequest::open(FilePurpose::DigitalId.key()).filter(tl!("Digital ID"), &["p12", "pfx"]),
             None,
-            |app: &mut PdfCraftApp, _: &egui::Context, path: std::path::PathBuf| {
+            |app: &mut PdfCraftApp, _: &egui::Context, picked| {
                 // The answer belongs to the dialog that asked: none open now, nothing to fill.
-                if let Some(d) = app.sign_draft.as_mut() {
-                    d.new_id.file = path.to_string_lossy().into_owned();
-                }
+                let Some(d) = app.sign_draft.as_mut() else { return };
+                let Some(path) = picked.first_path() else { return };
+                d.new_id.file = path.to_string_lossy().into_owned();
+                // A browser gives the file itself; its name is no path to read later.
+                d.new_id.file_bytes = match picked {
+                    craft::host::Picked::Contents(files) => files.into_iter().next().map(|(_, bytes)| zeroize::Zeroizing::new(bytes)),
+                    _ => None,
+                };
             },
         );
     }
@@ -325,7 +330,7 @@ fn configure(ui: &mut egui::Ui, d: &mut SignDraft, asked: &mut Asked) {
         Field::new(tl!("Country/Region")).show(ui, |ui, _| {
             TextField::new(tl!("Country/Region"), Bind::bound(&mut n.country)).placeholder("US").limit(2).show(ui);
         });
-        let entries: Vec<Entry<usize>> = KEY_ALGORITHMS.iter().enumerate().map(|(i, (label, _))| Entry::new(i, *label)).collect();
+        let entries: Vec<Entry<usize>> = super::key_choices(cfg!(target_arch = "wasm32")).map(|i| Entry::new(i, KEY_ALGORITHMS[i].0)).collect();
         Field::new(tl!("Key Algorithm")).show(ui, |ui, _| {
             Select::new(tl!("Key Algorithm"), Bind::bound(&mut n.key), &entries).show(ui);
         });

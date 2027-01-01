@@ -115,7 +115,7 @@ impl PdfCraftApp {
         self.open_bytes_with_focus(ctx, name, path, bytes, true)
     }
 
-    pub(super) fn open_bytes_with_focus(
+    pub(crate) fn open_bytes_with_focus(
         &mut self,
         ctx: &egui::Context,
         name: &str,
@@ -525,15 +525,14 @@ impl PdfCraftApp {
         if self.active_ids().is_none() {
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let target = self.pick_target(self.active_ids().map(|(_, id)| id));
-            self.pick_first(PickRequest::open("attachment").title(tl!("Attach a file").to_string()), target, |app, ctx, path| {
-                app.attach_file(ctx, &path)
-            });
-        }
-        #[cfg(target_arch = "wasm32")]
-        self.notify_tr("Attaching files is not available on the web yet");
+        let target = self.pick_target(self.active_ids().map(|(_, id)| id));
+        self.pick_file(PickRequest::open("attachment").title(tl!("Attach a file").to_string()), target, |app, ctx, picked| {
+            match app.read_first_picked(picked) {
+                Ok(Some((name, bytes))) => app.attach_bytes(ctx, name, bytes),
+                Ok(None) => {}
+                Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
+        });
     }
 
     /// Attach the file at `path` to the active document (document level: the Attachments
@@ -547,6 +546,11 @@ impl PdfCraftApp {
                 return;
             }
         };
+        self.attach_bytes(ctx, name, bytes);
+    }
+
+    /// Attach a file already read, named `name`, to the active document.
+    fn attach_bytes(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
         let mime = pdfcraft_engine::mime_for_name(&name).map(str::to_string);
         if self.apply_edit(ctx, pdfcraft_engine::Edit::AddAttachment { name, bytes, description: None, mime }) {
             self.set_right(Some(RightPanel::Attachments));
@@ -586,12 +590,14 @@ impl PdfCraftApp {
                 }
             }
             (Ok(bytes), _) => {
-                #[cfg(not(target_arch = "wasm32"))]
                 self.pick_first(PickRequest::save("attachment").file_name(safe_file_name(&att.name, "attachment")), None, move |app, _, path| {
                     match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
                         Ok(taken_by_host) => {
+                            #[cfg(target_arch = "wasm32")]
+                            let _ = taken_by_host;
                             // Windows: the file keeps the document's Mark-of-the-Web (#3990). Best
                             // effort: a volume without alternate data streams can't carry it.
+                            #[cfg(not(target_arch = "wasm32"))]
                             if !taken_by_host {
                                 let _ = pdfcraft_platform::zone::mark_from(&path, source.as_deref().map(std::path::Path::new));
                             }
@@ -600,8 +606,6 @@ impl PdfCraftApp {
                         Err(e) => app.notify_fmt("Couldn't save: {e}", &[("e", &e.to_string())]),
                     }
                 });
-                #[cfg(target_arch = "wasm32")]
-                self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
             }
         }
     }

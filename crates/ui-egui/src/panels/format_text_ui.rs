@@ -220,9 +220,18 @@ fn characters_script(text: &str, selection: Option<&std::ops::Range<usize>>) -> 
 }
 
 impl Paragraphs<'_> {
-    /// The paragraphs a selection touches, or `None` with nothing selected.
+    /// The paragraphs a selection touches, or `None` with nothing selected. In an edited paragraph
+    /// a selection that touches every row is the whole box too: aligning it needs no row's own.
     fn selected(&self) -> Option<std::ops::RangeInclusive<usize>> {
-        self.selection.clone().filter(|r| !r.is_empty()).map(|r| pdfcraft_engine::paragraph_align::selected(self.text, r))
+        let which = self.selection.clone().filter(|r| !r.is_empty()).map(|r| pdfcraft_engine::paragraph_align::selected(self.text, r))?;
+        let all = *which.start() == 0 && which.end() + 1 >= pdfcraft_engine::paragraph_align::count(self.text);
+        (self.tidy || !all).then_some(which)
+    }
+
+    /// Only some rows of an edited paragraph are selected: the page doesn't record a row's own
+    /// alignment, so it would be lost when the paragraph is opened again.
+    fn some_rows(&self) -> bool {
+        !self.tidy && self.selected().is_some()
     }
 
     /// The alignment the buttons show: the first selected paragraph's, or the box's.
@@ -232,7 +241,7 @@ impl Paragraphs<'_> {
 
     /// `align` picked: for the selected paragraphs, or the whole box (dropping theirs).
     fn choose(&self, look: &mut AddedText, align: TextAlign) {
-        if !self.tidy && self.selected().is_some() {
+        if self.some_rows() {
             return;
         }
         match self.selected() {
@@ -366,7 +375,7 @@ pub(crate) fn values(target: &Target, fmt: Option<&SelectionFormatting>, sources
 /// The controls `target` can't apply, each with why: the two list buttons always; underline, line
 /// and paragraph spacing and scale for added text; bold and italic when added text uses an
 /// explicit document font; superscript and subscript for text that is not open for typing;
-/// alignment while a paragraph selection is not tidy.
+/// alignment while only some rows of an edited paragraph are selected.
 pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
     let planned = || Label::from(tl!("Planned").to_string());
     let mut out = vec![(FormatControl::BulletedList, planned()), (FormatControl::NumberedList, planned())];
@@ -388,8 +397,8 @@ pub(crate) fn unsupported(target: &Target) -> Vec<(FormatControl, Label)> {
     if paragraphs.is_none() {
         out.extend([(FormatControl::Superscript, planned()), (FormatControl::Subscript, planned())]);
     }
-    if paragraphs.is_some_and(|p| !p.tidy && p.selected().is_some()) {
-        out.push((FormatControl::Align, planned()));
+    if paragraphs.is_some_and(|p| p.some_rows()) {
+        out.push((FormatControl::Align, Label::from(tl!("Select all of the text, or none, to align it").to_string())));
     }
     out
 }
@@ -981,10 +990,20 @@ mod tests {
         at("one\ntwo", None, false).choose(&mut look, TextAlign::Center);
         assert_eq!((look.align, look.aligns.is_empty()), (TextAlign::Center, true), "a caret aligns the whole box");
 
-        // A selection on an untidy paragraph is refused.
+        // Some rows of an edited paragraph: refused, the page would not keep it.
         let mut look = fresh();
         at("one\ntwo", Some(4..7), false).choose(&mut look, TextAlign::Right);
-        assert_eq!(look, fresh(), "an edited paragraph's selection changes nothing");
+        assert_eq!(look, fresh(), "a row of an edited paragraph changes nothing");
+
+        // All of it selected, or a word of a paragraph that wraps: the whole box. Ctrl+A or a
+        // double click before Align left the button greyed out as "Planned".
+        for (text, selection) in [("one\ntwo", 0..7), ("one\ntwo", 1..5), ("one two three", 4..7)] {
+            let mut look = fresh();
+            let edited = at(text, Some(selection), false);
+            edited.choose(&mut look, TextAlign::Right);
+            assert_eq!((look.align, look.aligns.is_empty()), (TextAlign::Right, true), "{text:?}");
+            assert_eq!(edited.shown(&look), TextAlign::Right);
+        }
 
         // A selection on a tidy draft sets only the paragraphs it touches.
         let mut look = fresh();

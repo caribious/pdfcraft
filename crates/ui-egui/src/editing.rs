@@ -916,7 +916,11 @@ impl PdfCraftApp {
         let mut pages = pages;
         pages.sort_unstable();
         pages.dedup();
-        if pages.is_empty() || pages.len() >= doc.info.pages.len() {
+        if pages.is_empty() {
+            return;
+        }
+        if pages.len() >= doc.info.pages.len() {
+            self.notify_tr("A document needs at least one page, so not every page can be deleted.");
             return;
         }
         self.delete_pages_draft = Some(crate::DeletePagesDraft { doc: id, generation: doc.edit_generation(), pages: pages.clone() });

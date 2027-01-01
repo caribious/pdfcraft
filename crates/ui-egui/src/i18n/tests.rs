@@ -751,7 +751,7 @@ fn date_languages_are_the_interface_languages() {
 #[test]
 fn organize_rows_are_in_translation_scan() {
     let literals = ui_literals();
-    for row in ["Page templates", "Print pages"] {
+    for row in ["Set page boxes", "Print pages"] {
         assert!(literals.contains(row), "{row}");
     }
 }
