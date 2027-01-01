@@ -108,6 +108,27 @@ pub(crate) enum Read {
     Unread,
 }
 
+/// Whether `s`, decoded to `data`, is whole but for its end: its writer flushed all the data and
+/// left out the last block and the checksum, as Adobe Scan does. With those added it decodes to
+/// the same data with nothing wrong.
+fn only_unfinished(doc: &Document, s: &Stream, data: &[u8], budget: &mut DecodeBudget) -> bool {
+    let raw: &[u8] = &s.raw;
+    let end = raw.iter().rposition(|b| !matches!(b, b'\r' | b'\n')).map_or(0, |i| i + 1);
+    let Some(flushed) = raw.get(..end).filter(|raw| raw.ends_with(&[0, 0, 0xff, 0xff])) else { return false };
+    if s.filters().len() != 1 {
+        return false;
+    }
+    let (a, b) = data.iter().fold((1_u32, 0_u32), |(a, b), byte| {
+        let a = (a + u32::from(*byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    let mut raw = flushed.to_vec();
+    raw.extend_from_slice(&[3, 0]);
+    raw.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let finished = Stream::from_raw(s.dict.clone(), raw);
+    budget.decode_with_damage(doc, &finished, usize::MAX).is_ok_and(|(again, damaged)| !damaged && again == data)
+}
+
 /// The page's content streams as listed, each with its decoded data, within one page's
 /// [`DecodeBudget`]. An error when the content runs past it: reading or rewriting a page from
 /// part of its content would lose the rest.
@@ -129,7 +150,10 @@ pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut D
     for entry in list {
         let (data, read) = match &*doc.resolve(&entry) {
             Object::Stream(s) => match budget.decode_with_damage(doc, s, usize::MAX) {
-                Ok((data, damaged)) => (data, if damaged { Read::Damaged } else { Read::Whole }),
+                Ok((data, damaged)) => {
+                    let whole = !damaged || only_unfinished(doc, s, &data, budget);
+                    (data, if whole { Read::Whole } else { Read::Damaged })
+                }
                 Err(e) if budget.remaining() == 0 => return Err(EditError::Invalid(format!("the page content is too large to read: {e}"))),
                 Err(_) => (Vec::new(), Read::Unread),
             },
@@ -509,7 +533,14 @@ fn text_lines_in(
     let rules = std::mem::take(&mut carry.rules).sorted();
     let columns = super::rules::column_starts(&shown);
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
-    for (at, mut s) in shown.into_iter().enumerate() {
+    let strikes = second_strikes(&shown);
+    let (own, again): (Vec<_>, Vec<_>) = shown.into_iter().enumerate().partition(|(at, _)| !strikes.contains(at));
+    let firsts = own.len();
+    for (number, (at, mut s)) in own.into_iter().chain(again).enumerate() {
+        let struck = number >= firsts;
+        if number == firsts {
+            last = None;
+        }
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
         // separate logical line. Put its letters into visual order before joining the
         // surrounding glyphs; the completed line is recovered to typing order below.
@@ -595,6 +626,7 @@ fn text_lines_in(
                 logical_order: s.logical_order,
                 actual_text: s.actual_text,
                 clips: s.state.render_mode >= 4,
+                struck_again: struck,
                 hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
                 runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
@@ -634,6 +666,34 @@ fn text_lines_in(
     // Lines of only spaces aren't editable text.
     lines.retain(|l| !l.text.trim().is_empty());
     Ok(lines)
+}
+
+/// Which of `shown` are an earlier one struck again a hair beside it in the same ink, which makes it
+/// look bold.
+fn second_strikes(shown: &[Shown]) -> std::collections::HashSet<usize> {
+    let mut first: HashMap<&str, Vec<&Shown>> = HashMap::new();
+    let mut again = std::collections::HashSet::new();
+    let visible = |(_, s): &(usize, &Shown)| s.state.render_mode == 0 && !s.text.trim().is_empty();
+    for (i, s) in shown.iter().enumerate().filter(visible) {
+        let em = s.size * s.em;
+        let of = |t: &Shown| {
+            let [shift, end] = [s.rect[0] - t.rect[0], s.rect[2] - t.rect[2]];
+            (0.003 * em..0.06 * em).contains(&shift.abs())
+                && (shift - end).abs() < 0.01 * em
+                && (s.size - t.size).abs() < 0.01
+                && s.font == t.font
+                && (s.baseline - t.baseline).abs() < 0.005 * em
+                && fill_color(&s.state.fill) == fill_color(&t.state.fill)
+        };
+        let same = first.entry(s.text.trim()).or_default();
+        // A page that shows one text over and over stays bounded.
+        if same.iter().rev().take(64).any(|t| of(t)) {
+            again.insert(i);
+        } else {
+            same.push(s);
+        }
+    }
+    again
 }
 
 /// The font a line's text is in from byte `start` on.
@@ -932,6 +992,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             logical_order: s.logical_order,
             actual_text: s.actual_text,
             clips: s.state.render_mode >= 4,
+            struck_again: false,
             hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
             runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],

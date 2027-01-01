@@ -977,7 +977,14 @@ fn thai_face_missing(choice: &str) -> EditError {
 }
 
 /// `limits` is how far left and right a row can go, and `page_edge` how far the page shows one.
-fn paragraph_geometry(limits: [f64; 2], page_edge: f64, axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(
+    limits: [f64; 2],
+    page_edge: f64,
+    rows_room: Option<f64>,
+    axes: Matrix,
+    block: &TextBlock,
+    style: &BlockStyle,
+) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -999,7 +1006,8 @@ fn paragraph_geometry(limits: [f64; 2], page_edge: f64, axes: Matrix, block: &Te
         // dropped the row's last word to a new line.
         if own > to_margin { own.max(page_edge - (block.rect[0] + dx)) } else { to_margin }
     } else {
-        block.rect[2] - block.rect[0]
+        let own = block.rect[2] - block.rect[0];
+        own.max(rows_room.unwrap_or(own) - dx.max(0.0))
     };
     Ok((dx, dy, style.width.unwrap_or(natural).clamp(1.0, 14_400.0)))
 }
@@ -2506,7 +2514,9 @@ pub(crate) fn rewrite_styled_block(
     let changed_faces = styled.changed_faces;
     let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines, &styled.synthesized);
     let page_edge = first.clip.map_or(crop[2], |clip| clip[2].min(crop[2]));
-    let (dx, dy, width) = paragraph_geometry(first.row_limits(crop), page_edge, axes, block, style)?;
+    let centred = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    let rows_room = if centred || axes.0 != Matrix::IDENTITY.0 { None } else { crate::text::rows_room(doc, page, block, lines, crop, (text, style)) };
+    let (dx, dy, width) = paragraph_geometry(first.row_limits(crop), page_edge, rows_room, axes, block, style)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2802,6 +2812,11 @@ pub(crate) fn rewrite_styled_block(
     }
     push_whole_paragraph_marker(&mut block_ops, marked, "EMC");
     block_ops.push(Op::new("Q", vec![]));
+    let rewritten: Vec<&TextLine> =
+        source_block.rows.iter().flatten().filter_map(|i| source_lines.get(*i)).filter(|line| line.ops.iter().any(|op| drop.contains(op))).collect();
+    if let Some(shift) = crate::text::struck_beside(source_lines, &rewritten, style) {
+        crate::text::struck_again(&mut block_ops, shift, o.ctm);
+    }
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops());
     if split {

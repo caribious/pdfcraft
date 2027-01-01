@@ -145,8 +145,14 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     })
 }
 
+/// `lines` without the ones that only make another look bold ([`TextLine::struck_again`]).
+fn own_lines(lines: &[TextLine]) -> &[TextLine] {
+    let own = lines.iter().position(|line| line.struck_again).unwrap_or(lines.len());
+    lines.get(..own).unwrap_or(lines)
+}
+
 pub(crate) fn group_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
-    let mut blocks = group_layout(lines, true);
+    let mut blocks = group_layout(own_lines(lines), true);
     let covered: Vec<bool> = blocks.iter().map(|block| blocks.iter().any(|top| drawn_under(lines, block, top))).collect();
     let mut covered = covered.into_iter();
     blocks.retain(|_| !covered.next().unwrap_or(false));
@@ -174,6 +180,7 @@ fn drawn_under(lines: &[TextLine], block: &TextBlock, top: &TextBlock) -> bool {
 /// they support rich runs, while edit selection may encompass the complete visual region.
 /// Dotted-leader entries stay on one row and use the title run's style.
 pub(crate) fn group_reading_blocks(lines: &[TextLine]) -> Vec<TextBlock> {
+    let lines = own_lines(lines);
     let mut blocks = Vec::new();
     let mut start = 0;
     let mut offset = 0;

@@ -23,6 +23,11 @@ const THIN: f64 = 2.0;
 /// slanted lines and paths that are only clipped are left out, and so are the contents of forms.
 /// At most [`MAX_RULES`] rules, in content order.
 pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditError> {
+    Ok(rules_and_panels(doc, page)?.0)
+}
+
+/// [`page_rules`], and the boxes of the filled areas thicker than a rule.
+pub(crate) fn rules_and_panels(doc: &Document, page: usize) -> Result<(Vec<[f64; 4]>, Vec<[f64; 4]>), EditError> {
     let pages = pdfcraft_model::pages(doc);
     let p = pages.get(page).ok_or(EditError::NoSuchPage(page))?;
     let streams = crate::text::content_streams(doc, &p.dict)?;
@@ -34,6 +39,7 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
     let ops = pieces.parse().ops;
 
     let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut panels: Vec<[f64; 4]> = Vec::new();
     let mut ctm = Matrix::IDENTITY;
     let mut saved: Vec<Matrix> = Vec::new();
     let mut lost_saves = 0usize;
@@ -46,6 +52,10 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
     for op in &ops {
         if out.len() >= MAX_RULES {
             break;
+        }
+        if matches!(op.op.as_slice(), b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") && panels.len() < MAX_RULES {
+            panels.extend(rects.iter().filter_map(|q| panel(q.iter())));
+            panels.extend(panel(segments.iter().flatten()));
         }
         match op.op.as_slice() {
             b"q" => {
@@ -117,7 +127,13 @@ pub fn page_rules(doc: &Document, page: usize) -> Result<Vec<[f64; 4]>, EditErro
         }
     }
     out.truncate(MAX_RULES);
-    Ok(out)
+    Ok((out, panels))
+}
+
+/// The box around `corners`, unless it is as thin as a rule.
+fn panel<'a>(corners: impl Iterator<Item = &'a (f64, f64)>) -> Option<[f64; 4]> {
+    let r = corners.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |r, p| [r[0].min(p.0), r[1].min(p.1), r[2].max(p.0), r[3].max(p.1)]);
+    (r.iter().all(|v| v.is_finite()) && r[2] - r[0] > THIN && r[3] - r[1] > THIN).then_some(r)
 }
 
 /// The box of a horizontal or vertical segment, or `None` for a slanted, tiny or non-finite one.

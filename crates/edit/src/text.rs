@@ -55,6 +55,7 @@ pub use blocks::{
     replace_block, text_blocks,
 };
 use blocks::{kept_words, leans_right, paragraph_separator, row_break};
+pub(crate) use cells::rows_room;
 pub use editor::{TextEditLayout, TextEditorFont, register_text_font, text_edit_layout, text_editor_fonts};
 use editor::{builtin_thai_choice, layout_draft};
 use fallback::{
@@ -79,7 +80,9 @@ pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_li
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
-pub(crate) use rewrite::{drawn_again, drawn_at, paragraph_ops, reveal_ops, selectable_blocks, show_starts, translate_blocks};
+pub(crate) use rewrite::{
+    drawn_again, drawn_at, paragraph_ops, reveal_ops, selectable_blocks, show_starts, struck_again, struck_beside, translate_blocks,
+};
 #[cfg(test)]
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
 
@@ -145,6 +148,9 @@ pub struct TextLine {
     /// does not require one rendering mode, so a line that starts as ink can continue as a mask;
     /// [`refuse_clipping_text`] reads this rather than the origin's mode alone.
     clips: bool,
+    /// It is the line before it in the content struck again a hair beside it, to look bold: a part of
+    /// it, and no text of its own. Such lines come last.
+    struck_again: bool,
     /// Whether any of the line's runs is invisible text (`3 Tr`). A visible run can continue as an
     /// invisible one, so the origin's mode alone does not tell.
     hides: bool,

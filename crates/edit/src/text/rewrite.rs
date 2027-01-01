@@ -262,6 +262,10 @@ fn matching_emc(ops: &[Op], open: usize) -> Option<usize> {
     None
 }
 
+fn lines_of<'a>(b: &TextBlock, lines: &'a [TextLine]) -> Vec<&'a TextLine> {
+    b.lines.iter().filter_map(|i| lines.get(*i)).collect()
+}
+
 /// The size of the last `Tf` before operator `at`.
 fn font_size_before(ops: &[Op], at: usize) -> Option<f64> {
     ops[..at].iter().rev().find(|o| o.is("Tf")).and_then(|o| o.num(1))
@@ -299,6 +303,43 @@ pub(crate) fn drawn_again(line: &TextLine, target: &TextLine) -> bool {
         && line.text.trim() == target.text.trim()
         && overlaps_half(line.rect, target.rect, area)
         && on_same_baseline(line, target)
+}
+
+/// How far along the row `line` is from `target` when it is `target` struck again a hair beside
+/// it, in the same ink, which makes it look bold.
+fn strike_shift(line: &TextLine, target: &TextLine) -> Option<f64> {
+    let em = target.shown_size();
+    let [shift, end] = [line.rect[0] - target.rect[0], line.rect[2] - target.rect[2]];
+    let beside = (0.003 * em..0.06 * em).contains(&shift.abs()) && (shift - end).abs() < 0.01 * em;
+    let same = line.color == target.color && (line.shown_size() - em).abs() < 0.01 && line.upright() && target.upright();
+    let level = (line.origin.baseline - target.origin.baseline).abs() < 0.005 * em;
+    (beside && same && level && line.origin.state.render_mode != 3 && drawn_again(line, target)).then_some(shift)
+}
+
+/// How far beside it every one of `members` is struck again, in points; `None` when one isn't, or
+/// the weight is chosen.
+pub(crate) fn struck_beside(lines: &[TextLine], members: &[&TextLine], style: &BlockStyle) -> Option<f64> {
+    let mut shifts = members
+        .iter()
+        .filter(|member| !member.text.trim().is_empty())
+        .map(|member| lines.iter().filter(|line| line.struck_again && line.ops != member.ops).find_map(|line| strike_shift(line, member)));
+    let shift = shifts.next()??;
+    (style.bold.is_none() && shifts.all(|other| other.is_some())).then_some(shift)
+}
+
+/// `ops`, which draw text in the space whose CTM is `ctm`, and the same again `shift` points to the right.
+pub(crate) fn struck_again(ops: &mut Vec<Op>, shift: f64, ctm: [f64; 6]) {
+    let Some([a, b, ..]) = Matrix([ctm[0], ctm[1], ctm[2], ctm[3], 0.0, 0.0]).invert().map(|m| m.0) else { return };
+    let n = pdfcraft_content::num;
+    let (x, y) = (a * shift, b * shift);
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let again = ops.clone();
+    ops.push(Op::new("q", vec![]));
+    ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x), n(y)]));
+    ops.extend(again);
+    ops.push(Op::new("Q", vec![]));
 }
 
 /// Where in the content `line` is drawn: a later operator paints over an earlier one.
@@ -656,6 +697,8 @@ struct ParaGeometry {
     /// The requested horizontal move, in points.
     dx: f64,
     single_line: bool,
+    /// How wide a list of rows can be ([`super::cells::rows_room`]).
+    rows_room: Option<f64>,
     anchored_right: bool,
     centred: bool,
 }
@@ -676,6 +719,7 @@ impl ParaGeometry {
             None if self.anchored_right => own.max(right + self.dx - self.limits[0]),
             // A centred line is not stretched to the margin: its own box is the frame it is centred in.
             None if self.single_line && !self.centred => own.max(self.limits[1] - (left + self.dx)),
+            None if !self.centred => own.max(self.rows_room.unwrap_or(own) - self.dx.max(0.0)),
             None => own,
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
@@ -1255,7 +1299,42 @@ pub(crate) fn rewrite_block_from(
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
     let cell = super::cells::Cell::of(doc, page, &lines, block, text, style);
-    let Some(cell) = cell else { return Ok(lay_out_block(doc, page, lines, block, text, style, max_glyphs)?.0) };
+    let Some(cell) = cell else {
+        let Some(rows) = super::cells::Rows::of(doc, page, &lines, block, text, style) else {
+            return Ok(lay_out_block(doc, page, lines, block, text, style, max_glyphs)?.0);
+        };
+        let mut set = doc.clone();
+        let flowing = super::cells::run_on(doc, page, &lines, block, text, style);
+        // As the paragraph is, when its words can be spread; else with a ragged edge.
+        let spread = flowing.as_ref().and_then(|(text, style)| {
+            [style.clone(), BlockStyle { align: None, ..style.clone() }].into_iter().find_map(|style| {
+                let mut set = doc.clone();
+                let (edit, _) = lay_out_block(&mut set, page, lines.clone(), block, Some(text), &style, max_glyphs).ok()?;
+                Some((set, edit, text.as_str(), style))
+            })
+        });
+        let (edit, text, style) = match spread {
+            Some((flowed, edit, text, style)) => {
+                set = flowed;
+                (edit, Some(text), style)
+            }
+            None => (lay_out_block(&mut set, page, lines.clone(), block, text, style, max_glyphs)?.0, text, style.clone()),
+        };
+        let style = &style;
+        if rows.run_over(&set, page) {
+            for narrower in rows.narrower(style) {
+                let mut tight = doc.clone();
+                if let Ok((edit, _)) = lay_out_block(&mut tight, page, lines.clone(), block, text, &narrower, max_glyphs)
+                    && !rows.run_over(&tight, page)
+                {
+                    *doc = tight;
+                    return Ok(edit);
+                }
+            }
+        }
+        *doc = set;
+        return Ok(edit);
+    };
     let mut set = doc.clone();
     let (edit, width) = lay_out_block(&mut set, page, lines.clone(), block, text, style, max_glyphs)?;
     if let Some(tighter) = cell.tightened(width, style) {
@@ -1414,6 +1493,7 @@ fn lay_out_block(
         && upright
         && style.width.is_none()
         && members.len() == 1;
+    let rows_room = super::cells::rows_room(doc, page, &b, &lines, crop, (Some(&text), style));
     let geometry = ParaGeometry {
         rect: b.rect,
         frame,
@@ -1423,6 +1503,7 @@ fn lay_out_block(
         size,
         dx,
         single_line: members.len() == 1,
+        rows_room,
         anchored_right,
         centred,
     };
@@ -1450,7 +1531,8 @@ fn lay_out_block(
         size,
         space: source.space,
         char_spacing: o_state.char_spacing,
-        word_spacing: o_state.word_spacing,
+        // The rows are written without the source's ([`block_ops`]).
+        word_spacing: 0.0,
         scale: o_state.scale,
         k,
     };
@@ -1529,6 +1611,9 @@ fn lay_out_block(
         underline: style.underline == Some(true),
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
+    if let Some(shift) = struck_beside(&lines, &lines_of(&b, &lines), style) {
+        struck_again(&mut block_ops, shift, emit.ctm);
+    }
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {
@@ -1761,6 +1846,9 @@ pub(crate) fn paragraph_ops(doc: &Document, page: usize, indexes: &[usize], edit
                 l.ensure_editable()?;
             }
             selected.extend(l.ops.iter().copied());
+            // What makes it look bold goes with it.
+            let again = lines.iter().filter(|line| line.struck_again && strike_shift(line, l).is_some());
+            selected.extend(again.flat_map(|line| line.ops.iter().copied()));
         }
     }
     Ok(selected)

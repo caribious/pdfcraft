@@ -586,7 +586,7 @@ fn a_heading_belongs_to_the_amounts_under_it() {
 #[test]
 fn a_heading_too_long_is_set_narrower_over_the_text_under_it() {
     let rows = |doc: &Document, new: &str| text::text_lines(doc, 0).unwrap().iter().filter(|l| new.contains(l.text.trim())).count();
-    for (under, long, kept) in [(684, 1, true), (640, 1, false), (684, 3, false)] {
+    for (under, long, kept) in [(684, 1, true), (640, 1, false), (684, 2, true), (684, 6, false)] {
         let mut doc = multi_stream_page(&[&format!("BT /F1 20 Tf 72 700 Td (A heading) Tj ET BT /F1 10 Tf 72 {under} Td (What is under it) Tj ET")]);
         let new = format!("A heading that is made{} just a little longer than the page it is on", " so very much longer".repeat(long - 1));
         text::rewrite_block(&mut doc, 0, 0, Some(&new), &text::BlockStyle::default()).unwrap();
@@ -622,6 +622,106 @@ fn longer_text_stays_where_it_is_shown() {
             let shown = blocks.iter().map(|b| b.rect[2]).fold(0.0, f64::max);
             assert!(shown <= right + 0.6 && blocks[0].rows.len() == rows && blocks[0].reflow_text == new, "{new}: {blocks:?}");
         }
+    }
+}
+
+/// An address line went on in a second row at the width of the longest one, with room beside it.
+#[test]
+fn a_line_of_an_address_grows_into_the_room_beside_it() {
+    let list = "BT /F1 12 Tf 72 700 Td (Caribious) Tj 0 -14 Td (Kaya Grandi 12) Tj 0 -14 Td (Bonaire) Tj ET ";
+    let new = "Caribious B.V. Reservations\nKaya Grandi 12\nBonaire";
+    for (beside, rows) in [("", 3), ("BT /F1 12 Tf 180 700 Td (Date) Tj ET", 4), ("170 600 m 170 750 l S", 4)] {
+        let mut doc = multi_stream_page(&[&format!("{list}{beside}")]);
+        text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks[0].rows.len(), rows, "{beside}: {blocks:?}");
+    }
+    // Text that runs on keeps its width.
+    let body = "BT /F1 12 Tf 72 700 Td (We sail out at nine in the) Tj 0 -14 Td (morning and come back at) Tj 0 -14 Td (noon) Tj ET";
+    let mut doc = multi_stream_page(&[body]);
+    let new = "We sail out at nine or ten in the\nmorning and come back at\nnoon";
+    text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks[0].rect[2] < 230.0, "{blocks:?}");
+}
+
+/// A bank strikes its headings twice, a hair apart, to make them bold: each was two boxes, an edit
+/// came out thin, and a move left one behind.
+#[test]
+fn text_struck_twice_is_one_box_and_stays_bold() {
+    let content = "BT /F1 12 Tf 72 700 Td (Da) Tj 0.24 0 Td (Da) Tj 15.1 0 Td (te) Tj 0.24 0 Td (te) Tj ET BT /F1 12 Tf 72 600 Td (Plain) Tj ET";
+    let strikes = |doc: &Document, t: &str| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        lines.iter().filter(|l| l.text.trim() == t).map(|l| l.rect[0]).collect::<Vec<_>>()
+    };
+    for color in [None, Some([1.0, 0.0, 0.0])] {
+        let mut doc = multi_stream_page(&[content]);
+        let boxes = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(boxes.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Date", "Plain"]);
+        for new in ["Dates", "Dated"] {
+            text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle { color, ..Default::default() }).unwrap();
+            let at = strikes(&doc, new);
+            assert!(at.len() == 2 && (at[1] - at[0] - 0.24).abs() < 0.02, "{new}: {at:?}");
+            assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 2);
+        }
+        assert!(strikes(&doc, "Da").is_empty() && strikes(&doc, "te").is_empty());
+        text::rewrite_block(&mut doc, 0, 1, Some("Plainer"), &text::BlockStyle::default()).unwrap();
+        assert_eq!(strikes(&doc, "Plainer").len(), 1);
+    }
+    let mut doc = multi_stream_page(&[content]);
+    text::translate_blocks(&mut doc, 0, &[0], [0.0, -50.0]).unwrap();
+    assert!(text::text_lines(&doc, 0).unwrap().iter().filter(|l| l.text != "Plain").all(|l| l.origin_baseline() < 651.0));
+}
+
+/// A word more made a paragraph a row longer, written over the one under it.
+#[test]
+fn a_paragraph_that_grows_stays_off_the_text_under_it() {
+    let body = "BT /F1 12 Tf 72 700 Td (We sail out at nine in the morning and) Tj 0 -14 Td (come back at noon or a bit later on) Tj ET ";
+    let new = "We sail out at nine in the morning and\ncome back at noon or a bit later on all of us";
+    let note = "BT /F1 9 Tf 72 667 Td (Bring a towel and sun cream) Tj ET";
+    let edge = format!("{note} 282 600 m 282 750 l S");
+    // Wider where there is room, else narrower; with nothing under it a row more is no harm.
+    for (under, rows, narrower) in [(note, 2, false), (edge.as_str(), 2, true), ("", 3, false)] {
+        let mut doc = multi_stream_page(&[&format!("{body}{under}")]);
+        let wide = text::text_lines(&doc, 0).unwrap()[0].rect[2];
+        text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!((blocks[0].rows.len(), lines[0].rect[2] < wide - 2.0), (rows, narrower), "{blocks:?}");
+    }
+}
+
+/// A word more in a paragraph broke its row in two and left the rest as it was.
+#[test]
+fn running_text_is_broken_anew_when_a_row_grows() {
+    let rows = [
+        "We sail out at nine in the morning and we",
+        "come back at noon or a bit later, so that",
+        "everybody has the time to swim at the reef",
+        "and to have lunch.",
+    ];
+    let set = |spread: [f64; 4]| {
+        let shown: String = rows.iter().zip(spread).map(|(row, tw)| format!("{tw} Tw ({row}) Tj 0 -14 Td ")).collect();
+        multi_stream_page(&[&format!("BT /F1 12 Tf 72 700 Td {shown} ET")])
+    };
+    let width = |doc: &Document, i: usize| text::text_lines(doc, 0).unwrap()[i].rect[2] - 72.0;
+    let ragged = set([0.0; 4]);
+    let most = (0..3).map(|i| width(&ragged, i)).fold(0.0, f64::max);
+    let even = set([0, 1, 2]
+        .map(|i| (most - width(&ragged, i)) / rows[i].matches(' ').count() as f64)
+        .into_iter()
+        .chain([0.0])
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap());
+    let new = rows.join("\n").replace("at nine", "at nine or ten");
+    for (mut doc, justified) in [(ragged, false), (even, true)] {
+        text::rewrite_block(&mut doc, 0, 0, Some(&new), &text::BlockStyle::default()).unwrap();
+        let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+        assert_eq!(block.text, new.replace('\n', " "));
+        assert!(block.rows.len() == 4, "{block:?}");
+        let ends: Vec<f64> = (0..3).map(|i| width(&doc, i)).collect();
+        assert!(ends.iter().all(|end| *end < most + 1.0 && *end > most * if justified { 0.99 } else { 0.7 }), "{ends:?} {most}");
     }
 }
 

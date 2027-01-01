@@ -203,24 +203,24 @@ fn line_rects(s: &Session, id: DocId, word: &str) -> Vec<[f64; 4]> {
     s.get(id).unwrap().text_lines(0).into_iter().filter(|l| l.text.contains(word)).map(|l| l.rect).collect()
 }
 
-/// A paragraph of several rows keeps its width and gains rows below; what is under it stays where
-/// it was, so the new rows run over it.
+/// A paragraph of several rows grows into the room beside it rather than over what is under it,
+/// which stays where it was.
 #[test]
-fn a_longer_replacement_adds_rows_and_moves_nothing_else() {
+fn a_longer_replacement_runs_over_nothing_and_moves_nothing_else() {
     let content =
         "BT /F1 12 Tf 14 TL 72 700 Td (alpha beta gamma delta) Tj T* (epsilon zeta eta theta) Tj ET BT /F1 12 Tf 72 650 Td (next paragraph) Tj ET";
     let (mut s, id) = open(pdf(content));
     assert_eq!(texts(&s, id, 0).len(), 2);
-    let right = s.get(id).unwrap().text_blocks(0)[0].rect[2];
     let next = line_rects(&s, id, "next paragraph");
     let with = "a much longer replacement that takes several more rows than the paragraph has";
     let plan = replace_all(&mut s, id, &query("beta", with));
     assert_eq!((plan.replaced, plan.skipped_total()), (1, 0));
     let lines = s.get(id).unwrap().text_lines(0);
     let rows: Vec<_> = lines.iter().filter(|l| !l.text.contains("next paragraph")).collect();
-    assert!(rows.len() >= 5, "{rows:?}");
-    assert!(rows.iter().all(|l| l.rect[2] <= right + 1.0), "the rows keep the width: {rows:?}");
-    assert!(rows.iter().any(|l| l.rect[1] < next[0][1]), "the new rows go past what was below: {rows:?}");
+    let text = rows.iter().map(|l| l.text.trim()).collect::<Vec<_>>().join(" ");
+    assert_eq!(text, format!("alpha {with} gamma delta epsilon zeta eta theta"));
+    assert!(rows.iter().all(|l| l.rect[2] <= 595.0 - 36.0 + 1.0), "the rows stay on the page: {rows:?}");
+    assert!(rows.iter().all(|l| l.rect[1] > next[0][3]), "the new rows stay off what is below: {rows:?}");
     assert_eq!(line_rects(&s, id, "next paragraph"), next);
 }
 

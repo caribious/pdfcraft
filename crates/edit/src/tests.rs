@@ -9474,6 +9474,30 @@ fn damaged_page() -> (Document, pdfcraft_cos::Stream) {
     (doc, damaged)
 }
 
+/// Adobe Scan flushes its content streams and never finishes them: no text on such a page could be
+/// edited, though all of it was read.
+#[test]
+fn a_content_stream_only_left_unfinished_is_whole() {
+    let unfinished = |content: &[u8]| {
+        let mut raw = vec![0x78, 0x9c, 0x00];
+        let len = u16::try_from(content.len()).unwrap();
+        raw.extend_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(&(!len).to_le_bytes());
+        raw.extend_from_slice(content);
+        raw.extend_from_slice(&[0, 0, 0, 0xff, 0xff, b'\r']);
+        let mut dict = pdfcraft_cos::Dict::new();
+        dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+        pdfcraft_cos::Stream::from_raw(dict, raw)
+    };
+    let mut doc = split_page("", "BT /F1 12 Tf 72 600 Td (Second) Tj ET");
+    doc.set(pdfcraft_cos::ObjRef::new(4, 0), unfinished(b"BT /F1 12 Tf 72 700 Td (First) Tj ET\n"));
+    for (line, new) in [(1, "Later"), (0, "Sooner")] {
+        text::rewrite_block(&mut doc, 0, line, Some(new), &text::BlockStyle::default()).unwrap();
+    }
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["Sooner", "Later"]);
+}
+
 /// An edit that would rewrite a content stream damaged partway is refused: written from what
 /// decoded, it would lose what follows the damage, which other readers may still read. So is an
 /// edit in a later stream: what the damage hides can change how that stream reads, a string or
