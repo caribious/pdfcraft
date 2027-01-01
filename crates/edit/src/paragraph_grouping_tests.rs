@@ -560,6 +560,10 @@ fn an_edited_column_stays_a_column() {
         text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
         assert!(texts(&doc).len() == 6 && texts(&doc)[..2] == [new.trim(), "what it gives"], "{:?}", texts(&doc));
     }
+    // One space is a word's, though words start at one edge on three rows.
+    let words: String = ["How to ", "All of ", "Out of "].iter().zip([700, 680, 660]).map(|(name, y)| row(y, name, 72.0 + 33.5, "us")).collect();
+    let boxes = text::text_blocks(&multi_stream_page(&[&words]), 0).unwrap();
+    assert!(boxes.iter().all(|b| b.text.trim() != "us"), "{boxes:?}");
 }
 
 /// Two headings close together were one box: the second ends where the amounts under it do.

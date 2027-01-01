@@ -145,14 +145,15 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
     for (i, s) in shown.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && s.state.render_mode != 3) {
         let height = s.frame[3] - s.frame[1];
         let (dir, mut start, mut end, across) = s.span();
-        // Spaces at either end are part of the gap, however the file moves over them.
+        // Spaces at either end are part of the gap, however the file moves over them. One is a
+        // word's.
         if near(dir.0, 1.0)
             && let (Some(first), Some(last)) = (s.ink.first(), s.ink.last())
         {
-            if s.text.starts_with(' ') {
+            if s.text.starts_with("  ") {
                 start = first[0].max(start);
             }
-            if s.text.ends_with(' ') {
+            if s.text.ends_with("  ") {
                 end = last[2].min(end);
             }
         }
