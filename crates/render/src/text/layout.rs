@@ -384,24 +384,31 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         }
     }
     // A run that redraws an earlier run at the same place (doubled or shadowed text) is dropped, as a doubled glyph is
-    // above. Runs are keyed by a fingerprint of their glyph texts and a grid cell a fifth of a line high. A key leads to
+    // above. Runs are keyed by a fingerprint of their glyph texts and a grid cell. Two fonts at one place may differ a
+    // little in height (a statement's white copy under the black one), so a cell's size comes from the power of two
+    // below the run's height and is at least twice `redraws`' tolerance, and the sizes either side are looked at too. A key leads to
     // the latest retained run with it, and `older[k]` links each retained run to the previous one with the same key, so
     // the earlier candidates are checked newest first, up to `REDRAW_CANDIDATES`. Both exist only for this pass.
     let retained = {
         let candidates = segs.iter().filter(|s| s.first.len() >= 2).count();
-        let mut latest: HashMap<(u64, i32, i32), usize> = HashMap::with_capacity(candidates);
+        let mut latest: HashMap<(u64, i32, i32, i32), usize> = HashMap::with_capacity(candidates);
         let mut older = vec![NONE; segs.len()];
         let mut kept_runs = 0;
         for i in 0..segs.len() {
             let run = segs[i].first;
             if run.len() >= 2 {
-                let tol = 0.2 * segs[i].h;
-                let (cx, cy_) = ((glyphs[run.start].rect[0] / tol).floor() as i32, (glyphs[run.start].rect[1] / tol).floor() as i32);
+                let size = segs[i].h.max(0.1).log2().floor() as i32;
+                let at = |size: i32| {
+                    let cell = 0.8 * (size as f32).exp2();
+                    ((glyphs[run.start].rect[0] / cell).floor() as i32, (glyphs[run.start].rect[1] / cell).floor() as i32)
+                };
                 let fp = fingerprint(&glyphs, run);
                 let mut checks = REDRAW_CANDIDATES;
-                let twin = (-1..=1i32).any(|dx| {
+                // The run's own size first: nearly every redraw is of the same font.
+                let twin = [0, -1, 1].into_iter().flat_map(|ds| (-1..=1i32).map(move |dx| (size + ds, dx))).any(|(size, dx)| {
+                    let (cx, cy_) = at(size);
                     (-1..=1i32).any(|dy| {
-                        let mut link = latest.get(&(fp, cx.saturating_add(dx), cy_.saturating_add(dy))).copied();
+                        let mut link = latest.get(&(fp, size, cx.saturating_add(dx), cy_.saturating_add(dy))).copied();
                         while let Some(k) = link {
                             let Some(prev) = segs.get(k) else { break };
                             if checks == 0 {
@@ -419,7 +426,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 if twin {
                     continue;
                 }
-                older[kept_runs] = latest.insert((fp, cx, cy_), kept_runs).unwrap_or(NONE);
+                let (cx, cy_) = at(size);
+                older[kept_runs] = latest.insert((fp, size, cx, cy_), kept_runs).unwrap_or(NONE);
             }
             segs.swap(kept_runs, i);
             kept_runs += 1;

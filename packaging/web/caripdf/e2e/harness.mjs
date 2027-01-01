@@ -165,7 +165,7 @@ export async function start(fixture) {
     // Chrome writes to a temporary file (a dot name, or .crdownload) and renames it when the
     // download is whole: only a file that is still there, the same size, a moment later is it.
     const guid = await until(`${label}'s download`, async () => {
-      const fresh = (existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []).filter((f) => !seen.has(f) && !f.startsWith(".") && !f.endsWith(".crdownload"));
+      const fresh = (existsSync(DOWNLOADS) ? readdirSync(DOWNLOADS) : []).filter((f) => !seen.has(f) && !f.startsWith(".") && !f.endsWith(".crdownload") && !chromes(join(DOWNLOADS, f)));
       if (!fresh.length) return false;
       const size = statSync(join(DOWNLOADS, fresh[0])).size;
       await sleep(300);
@@ -183,6 +183,11 @@ export async function start(fixture) {
     process.exit(failed ? 1 : 0);
   };
   return { s, c, js, api, input, state, until, shot, step, ready, open, download, finish, base, errors, logs };
+}
+
+/// An extension or component Chrome fetched for itself: it lands in the same folder.
+function chromes(file) {
+  try { return readFileSync(file).subarray(0, 4).toString("latin1") === "Cr24"; } catch { return true; }
 }
 
 /// Which build a folder holds: the name of its app's .wasm, which carries a hash of its contents.

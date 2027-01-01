@@ -4544,3 +4544,26 @@ fn letters_of_a_bitmap_font_in_pixel_units_have_their_drawn_height() {
         assert!((rect[2] - rect[0] - 7.2).abs() < 0.01, "the width is the advance: {rect:?}");
     }
 }
+/// A statement prints its amounts twice at one place, white under black, from two fonts that differ
+/// a little in height. The runs' grid cells had each run's own size, so far from the page's origin
+/// the second run was looked for in other cells than the first was kept in, and read again.
+#[test]
+fn a_run_redrawn_in_a_slightly_lower_font_reads_once() {
+    for (x, y) in [(20.0, 20.0), (206.88, 275.8), (550.0, 760.0)] {
+        for (first, second) in [(10.58_f32, 10.04_f32), (10.04, 10.58), (15.9, 16.1), (16.1, 15.9), (10.0, 10.0)] {
+            let run = |h: f32| "47,916.30".chars().enumerate().map(move |(i, c)| (c, x + 5.5 * i as f32, h)).collect::<Vec<_>>();
+            let glyphs: Vec<TextGlyph> = [run(first), run(second)]
+                .concat()
+                .into_iter()
+                .map(|(c, left, h)| TextGlyph {
+                    text: c.to_string(),
+                    rect: [left, y, left + 5.5, y + h],
+                    quad: [[left, y + h], [left + 5.5, y + h], [left + 5.5, y], [left, y]],
+                    direction: [1.0, 0.0],
+                })
+                .collect();
+            let text = layout(glyphs);
+            assert_eq!(text.plain_text().trim(), "47,916.30", "{first} then {second} at {x}, {y}");
+        }
+    }
+}

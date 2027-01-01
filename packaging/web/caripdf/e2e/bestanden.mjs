@@ -20,7 +20,13 @@ c.on((m) => {
   if (file) s("DOM.setFileInputFiles", { files: [file], backendNodeId: m.params.backendNodeId }).catch((e) => console.log("choose:", e.message));
 });
 const widgets = async (query) => (await api("ui.inspect", query ? { query } : {})).widgets ?? [];
-const find = async (role, label) => (await widgets(label)).find((w) => w.role === role && w.label === label && w.rect);
+// A widget in reach, once it stands still: a dialog that is still opening takes no click.
+const find = (role, label) => until(`${role} ${label}`, async () => {
+  const look = async () => (await widgets(label)).find((w) => w.role === role && w.label === label && w.rect && w.enabled !== false);
+  const a = await look(); if (!a) return null;
+  await sleep(120); const b = await look();
+  return b && JSON.stringify(a.rect) === JSON.stringify(b.rect) ? b : null;
+}, 20000);
 const press = async (role, label) => {
   const w = await until(`${role} ${label}`, () => find(role, label), 8000);
   await input("ui.click", { x: (w.rect[0] + w.rect[2]) / 2, y: (w.rect[1] + w.rect[3]) / 2 });

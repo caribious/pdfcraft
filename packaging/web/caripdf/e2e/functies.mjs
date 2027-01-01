@@ -45,9 +45,23 @@ c.on((m) => {
 const key = (k, modifiers = {}) => input("ui.key", { key: k, modifiers });
 const widgets = async (query) => (await api("ui.inspect", query ? { query } : {})).widgets ?? [];
 const middle = (r) => ({ x: (r[0] + r[2]) / 2, y: (r[1] + r[3]) / 2 });
-const find = (role, label) => until(`${role} ${label}`, async () => (await widgets(label)).find((w) => w.role === role && w.label === label && w.rect && w.enabled !== false), 6000);
+// A widget in reach, once it stands still: a dialog that is still opening takes no click.
+const find = (role, label) => until(`${role} ${label}`, async () => {
+  const look = async () => (await widgets(label)).find((w) => w.role === role && w.label === label && w.rect && w.enabled !== false);
+  const a = await look(); if (!a) return null;
+  await sleep(120); const b = await look();
+  return b && JSON.stringify(a.rect) === JSON.stringify(b.rect) ? b : null;
+}, 20000);
 const press = async (role, label) => { await input("ui.click", middle((await find(role, label)).rect)); await sleep(500); };
-const fill = async (role, label, text) => { await input("ui.click", middle((await find(role, label)).rect)); await sleep(200); await key("A", { command: true }); await input("ui.type", { text }); await sleep(250); };
+const fill = async (role, label, text) => {
+  // On a busy computer the first click can come too early: look whether the text arrived.
+  for (let i = 0; i < 4; i++) {
+    await input("ui.click", middle((await find(role, label)).rect)); await sleep(200); await key("A", { command: true }); await input("ui.type", { text }); await sleep(300);
+    const w = (await widgets(label)).find((x) => x.role === role && x.label === label);
+    if (role === "PasswordInput" ? (w?.value ?? "").length === text.length || w?.value == null : w?.value === text) return;
+  }
+  throw new Error(`${label} doesn't take "${text}"`);
+};
 const run = async (id, click = false) => { await api("ui.command", { id }, click); await sleep(700); };
 // A button that opens the browser's file chooser: it only does for a real click.
 const pick = async (label) => {
@@ -57,7 +71,9 @@ const pick = async (label) => {
 };
 // A place on the page in view, in its points from the bottom left.
 const place = async ([x, y], size = SHEET) => {
-  const st = await state(), r = st.active.pages_on_screen[0].rect;
+  // Once the page stands still: a panel that opens beside it moves it.
+  let r = null;
+  await until("the page to stand still", async () => { const now = (await state()).active.pages_on_screen[0].rect, still = JSON.stringify(now) === JSON.stringify(r); r = now; return still; });
   return { x: r[0] + (x / size.w) * (r[2] - r[0]), y: r[1] + (1 - y / size.h) * (r[3] - r[1]) };
 };
 const drag = async (from, to, size) => {
@@ -250,7 +266,7 @@ await step("paragraph: longer text wraps", async () => {
 }, letter);
 for (const [how, of] of [["Center text", (r) => (r[0] + r[2]) / 2], ["Right align text", (r) => r[2]]]) for (const selected of [false, true])
   await step(`paragraph: ${how.toLowerCase()}${selected ? " with a selection" : ""}`, async () => {
-    await run("edit.edit_text"); await input("ui.click", await place([200, 704])); await sleep(800);
+    await run("edit.edit_text"); await input("ui.click", await place([200, 704])); await find("Button", "Alignment");
     if (selected) { await key("A", { command: true }); await sleep(300); }
     await press("Button", "Alignment");
     const item = await until(how, async () => (await widgets(how)).find((w) => w.label === how && w.rect), 5000).catch(() => null);
