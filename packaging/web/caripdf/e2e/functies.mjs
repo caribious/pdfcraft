@@ -371,14 +371,14 @@ await step("letters fonts of other kinds lack", async () => {
   const size = { w: 300, h: 224.88 }, now = "Ren\u00e9 Kova\u010d is \u00e9\u00e9n";
   const field = async () => (await api("ui.inspect", { focused: true })).widgets.find((w) => w.role === "MultilineTextInput")?.value;
   await api("ui.command", { id: "edit.edit_text" }); await sleep(2000);
-  for (const [row, kind] of ["CFF", "Type 1", "Type 3"].entries()) {
-    await input("ui.click", await place([60, size.h - 186 + 60 * row], size)); await until("the field", async () => (await field()) !== undefined, 15000).catch(() => {});
+  for (const row of [0, 1, 2]) {
+    await input("ui.click", await place([60, 186 - 60 * row], size)); await until("the field", async () => (await field()) !== undefined, 15000).catch(() => {});
     await key("A", { command: true }); await input("ui.type", { text: now }); await sleep(300);
-    await input("ui.click", await place([270, 218], size)); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);
+    await input("ui.click", await place([270, 20], size)); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);
   }
   await h.shot("soorten");
   const f = await save(), p = ask(f, "text_paragraphs", { page: 1 })[0].paragraphs, lines = ask(f, "text_lines", { page: 1 })[0].lines;
-  for (const [row, kind] of ["CFF", "Type 1", "Type 3"].entries()) check(`${kind} keeps its letters`, p.length === 3 && p[row].editor_text === now && lines.some((l) => l.font.startsWith("ABC"[row] + "AAAAA+") || l.font.startsWith("ABC"[row] + "AAAAA")), JSON.stringify([p.map((x) => x.editor_text), lines.map((l) => l.font)]));
+  for (const [row, kind] of ["CFF", "Type 1", "Type 3"].entries()) check(`${kind} keeps its letters`, p.length === 3 && p[row].editor_text === now && lines.some((l) => l.font.startsWith("ABC"[row] + "AAAAA+")) && !/Helvetica/.test(JSON.stringify(lines)), JSON.stringify([p.map((x) => x.editor_text), lines.map((l) => l.font)]));
 }, SOORTEN);
 
 // ---- the form ----
