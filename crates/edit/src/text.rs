@@ -38,13 +38,13 @@ mod containers;
 mod row_style;
 
 mod blocks;
+mod cells;
 mod editor;
 mod fallback;
 pub mod forms;
 mod interp;
 mod lines;
 mod rewrite;
-mod cells;
 mod rules;
 
 #[cfg(test)]
