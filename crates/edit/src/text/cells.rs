@@ -2,7 +2,7 @@
 //!
 //! A row of text grows from the edge it is set from. What stands beside it on the page doesn't
 //! move, so a longer description ran over the amount next to it. It is set narrower first, which
-//! shows least, and then smaller, down to the size that can still be read.
+//! shows least, then smaller, down to the size that can still be read, and last narrower again.
 
 use super::blocks::{BlockStyle, TextBlock};
 use super::lines::page_dict;
@@ -13,6 +13,8 @@ use super::{Document, TextLine, group_blocks, is_centred};
 const MIN_SCALE: f64 = 0.85;
 /// The smallest it is set after that, in points: print as small as a receipt's.
 const MIN_SIZE: f64 = 5.0;
+/// The narrowest it is set when it is at its smallest and still too long.
+const TIGHTEST: f64 = 0.55;
 /// The room left before the next text, in line heights, when the page leaves more.
 const GAP: f64 = 0.7;
 /// The room that keeps two texts apart, in sizes, where no column or line does: nearer than one and
@@ -74,7 +76,10 @@ impl Cell {
         // Text already set narrower than the limit stays as narrow.
         let scale = (self.scale * self.room / width).max(MIN_SCALE.min(self.scale));
         let left = (self.room / width) * self.scale / scale;
-        let size = self.size.filter(|_| left < 0.999).map(|size| size * left.max((MIN_SIZE / size).min(1.0)));
+        let least = self.size.map_or(1.0, |size| (MIN_SIZE / size).min(1.0));
+        let size = self.size.filter(|_| left < 0.999).map(|size| size * left.max(least));
+        // Narrower again, rather than over the amount beside it.
+        let scale = if size.is_some() && left < least { (scale * left / least).max(TIGHTEST.min(scale)) } else { scale };
         Some(BlockStyle { scale: Some(scale * 100.0), size, ..style.clone() })
     }
 }

@@ -176,6 +176,9 @@ pub struct TextLine {
     edited: Option<usize>,
 }
 
+/// The widest step between rows, in sizes, that is a paragraph's leading.
+pub(crate) const WIDEST_LEADING: f64 = 2.6;
+
 impl TextLine {
     /// The size in points as the reader sees it. `size` is the operand of `Tf` scaled by the text
     /// matrix; a bitmap Type 3 font is drawn in device pixels and shown at `0.24 Tf`, which looks
@@ -201,7 +204,8 @@ impl TextLine {
 
     /// Leading used when a single source run wraps into additional rows.
     pub fn wrap_leading(&self) -> f64 {
-        if self.origin.state.leading > 0.0 { self.origin.state.leading * self.origin.k } else { self.shown_size() * 1.2 }
+        let stated = self.origin.state.leading * self.origin.k;
+        if stated > 0.0 && stated <= WIDEST_LEADING * self.shown_size() { stated } else { self.shown_size() * 1.2 }
     }
 }
 

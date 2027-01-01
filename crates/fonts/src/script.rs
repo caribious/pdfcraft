@@ -54,7 +54,7 @@ pub enum GlyphError {
     TooComplex,
 }
 
-struct Flatten {
+pub(crate) struct Flatten {
     contours: Vec<Vec<[f64; 2]>>,
     cur: Vec<[f64; 2]>,
     scale: f64,
@@ -67,7 +67,7 @@ struct Flatten {
 }
 
 impl Flatten {
-    fn new(scale: f64) -> Self {
+    pub(crate) fn new(scale: f64) -> Self {
         Self { contours: Vec::new(), cur: Vec::new(), scale, slant: 0.0, dx: 0.0, points: 0, too_complex: false, max_points: 4096 }
     }
 
@@ -185,6 +185,11 @@ pub(crate) fn bounded_outline(font: &FontRef, gid: GlyphId, width: f64) -> Resul
     let Some(glyph) = font.outline_glyphs().get(gid) else { return Err(GlyphError::Missing) };
     let mut pen = Flatten::new(scale);
     let _ = glyph.draw(DrawSettings::unhinted(Size::unscaled(), loc), &mut pen);
+    finished_outline(pen, width)
+}
+
+/// What `pen` drew, when it is within the bounds of one glyph.
+pub(crate) fn finished_outline(mut pen: Flatten, width: f64) -> Result<GlyphOutline, GlyphError> {
     pen.close();
     if pen.too_complex || pen.contours.len() > 256 {
         return Err(GlyphError::TooComplex);

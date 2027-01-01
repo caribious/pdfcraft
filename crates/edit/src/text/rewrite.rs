@@ -863,7 +863,8 @@ fn line_lead(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, scale: &
     if let Some((upper, lower)) = rows.and_then(|(upper, lower)| lines.get(*upper).zip(lines.get(*lower))) {
         return (upper.frame_origin().1 - lower.frame_origin().1) / scale.k * scale.size / scale.old_size;
     }
-    if scale.leading > 0.0 { scale.leading } else { scale.size * 1.2 }
+    // The step a file states may be the one to its next paragraph, where the new row would land.
+    if scale.leading > 0.0 && scale.leading <= super::WIDEST_LEADING * scale.old_size { scale.leading } else { scale.size * 1.2 }
 }
 
 /// The stroking twin of a fill colour operator.

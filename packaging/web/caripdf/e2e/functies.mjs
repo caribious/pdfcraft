@@ -106,6 +106,7 @@ const step = async (name, f, file = three) => {
 // Three lines of Helvetica, set as Word sets them: one string a line.
 // In the output folder, where the command line may read.
 const LETTERS = join(OUT, "proefletters.pdf"); writeFileSync(LETTERS, readFileSync(join(HERE, "proefletters.pdf")));
+const SOORTEN = join(OUT, "proefsoorten.pdf"); writeFileSync(SOORTEN, readFileSync(join(HERE, "proefsoorten.pdf")));
 const letter = join(OUT, "brief.pdf"), large = join(OUT, "groot.pdf"), invoice = join(OUT, "factuur.pdf");
 // An invoice: a table with lines, then rows whose columns only the gaps between them show.
 const wide = (t) => [...t].reduce((w, ch) => w + (/\d|\$/.test(ch) ? 6.672 : ch === "%" ? 10.668 : 3.336), 0);
@@ -365,6 +366,20 @@ await step("letters the font lacks", async () => {
     check(`"${now}" stays in the document's letters`, p.length === 2 && p[0].editor_text === now && !/Helvetica/.test(JSON.stringify(lines)) && /\+Inter/.test(JSON.stringify(lines.filter((l) => l.rect[1] < at[3]))), JSON.stringify([p.map((x) => x.editor_text), lines.map((l) => l.font ?? l.base_font)]));
   }
 }, LETTERS);
+// proefsoorten.pdf (maak-proefsoorten.py) is three lines in fonts that are no TrueType: bare CFF, Type 1, Type 3.
+await step("letters fonts of other kinds lack", async () => {
+  const size = { w: 300, h: 224.88 }, now = "Ren\u00e9 Kova\u010d is \u00e9\u00e9n";
+  const field = async () => (await api("ui.inspect", { focused: true })).widgets.find((w) => w.role === "MultilineTextInput")?.value;
+  await api("ui.command", { id: "edit.edit_text" }); await sleep(2000);
+  for (const [row, kind] of ["CFF", "Type 1", "Type 3"].entries()) {
+    await input("ui.click", await place([60, size.h - 186 + 60 * row], size)); await until("the field", async () => (await field()) !== undefined, 15000).catch(() => {});
+    await key("A", { command: true }); await input("ui.type", { text: now }); await sleep(300);
+    await input("ui.click", await place([270, 218], size)); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);
+  }
+  await h.shot("soorten");
+  const f = await save(), p = ask(f, "text_paragraphs", { page: 1 })[0].paragraphs, lines = ask(f, "text_lines", { page: 1 })[0].lines;
+  for (const [row, kind] of ["CFF", "Type 1", "Type 3"].entries()) check(`${kind} keeps its letters`, p.length === 3 && p[row].editor_text === now && lines.some((l) => l.font.startsWith("ABC"[row] + "AAAAA+") || l.font.startsWith("ABC"[row] + "AAAAA")), JSON.stringify([p.map((x) => x.editor_text), lines.map((l) => l.font)]));
+}, SOORTEN);
 
 // ---- the form ----
 await step("fill the form", async () => {

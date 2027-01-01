@@ -5,14 +5,22 @@
 //! there in any form comes from a plain face of the same kind, with or without serifs, at the
 //! height of the document's own letters.
 
-use super::{Dict, Document, GlyphOutline, HashSet, TextBlock, TextLine, needs_type3, source_family};
+use super::{Dict, Document, GlyphOutline, HashMap, HashSet, TextBlock, TextLine, needs_type3, source_family};
 use pdfcraft_fonts::EmbeddedFace;
 use pdfcraft_fonts::program_glyph;
 
+/// Where the document's letters are read from.
+enum Program {
+    Sfnt(Vec<u8>),
+    /// Read beforehand, from a program of another kind.
+    Drawn(HashMap<char, GlyphOutline>),
+}
+
 /// The letters of one font of the document, and the faces that fill them up.
 pub(crate) struct OwnLetters {
-    program: Vec<u8>,
+    program: Program,
     faces: Vec<&'static EmbeddedFace>,
+    serif: bool,
     /// The advance of a space, in em.
     space: f64,
     /// The advance every letter has, in a typewriter's font.
@@ -23,14 +31,17 @@ impl OwnLetters {
     /// The letters of `line`'s font, when its program can be read.
     pub(crate) fn of(doc: &Document, fonts: &Dict, line: &TextLine, space: f64) -> Option<Self> {
         let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned())?;
-        let program = pdfcraft_fonts::pdf::embedded_sfnt(doc, &font)?;
+        let program = match pdfcraft_fonts::pdf::embedded_sfnt(doc, &font) {
+            Some(bytes) => Program::Sfnt(bytes),
+            None => Program::Drawn(pdfcraft_fonts::document_glyphs(doc, &font)?),
+        };
         let family = source_family(&line.base_font);
         // A typewriter's letters have serifs too.
         let typed = family == crate::added::Family::Courier;
         let serif = typed || family == crate::added::Family::Times;
         let mut faces = vec![pdfcraft_fonts::standard_face(serif, line.bold, line.italic)];
         faces.extend(pdfcraft_fonts::document_latin_fonts(line.bold));
-        let mut own = Self { program, faces, space, pitch: None };
+        let mut own = Self { program, faces, serif, space, pitch: None };
         if typed {
             own.pitch = "enaiortsdlu0123456789".chars().find_map(|ch| own.own(ch)).map(|glyph| glyph.width);
         }
@@ -56,13 +67,19 @@ impl OwnLetters {
 
     /// The document's own glyph, when it has ink.
     fn own(&self, ch: char) -> Option<GlyphOutline> {
-        program_glyph(&self.program, ch).ok().filter(|glyph| !glyph.contours.is_empty())
+        let glyph = match &self.program {
+            Program::Sfnt(bytes) => program_glyph(bytes, ch).ok(),
+            Program::Drawn(glyphs) => glyphs.get(&ch).cloned(),
+        };
+        glyph.filter(|glyph| !glyph.contours.is_empty())
     }
 
     /// The document's own letter with the accent of another face on it, or under it.
     fn accented(&self, ch: char) -> Option<GlyphOutline> {
         let base = base_letter(ch)?;
-        let own = self.own(base)?;
+        // Without the letter itself the plain face draws it, and its accent when it has none of its own.
+        let plain_has = || self.faces.first().is_some_and(|face| program_glyph(face.bytes, ch).is_ok());
+        let own = self.own(base).or_else(|| if plain_has() { None } else { self.stand_in(base) })?;
         let letter = without_dot(base, &own.contours);
         let ours = ink(&letter)?;
         let (donor, accent, above) = self.faces.iter().find_map(|face| {
@@ -89,6 +106,12 @@ impl OwnLetters {
         let placed = accent
             .iter()
             .map(|contour| contour.iter().map(|p| [middle(ours) + (p[0] - middle(donor)) * scale, to + (p[1] - from) * scale]).collect());
+        let mut placed: Vec<Vec<[f64; 2]>> = placed.collect();
+        // Outlines turn one way or the other by the kind of font: where a mark touches the letter,
+        // two ways would leave a hole.
+        if turn(&letter) * turn(&placed) < 0.0 {
+            placed.iter_mut().for_each(|contour| contour.reverse());
+        }
         let contours: Vec<Vec<[f64; 2]>> = letter.iter().cloned().chain(placed).collect();
         Some(GlyphOutline { bbox: ink(&contours)?, contours, width: own.width })
     }
@@ -104,6 +127,7 @@ impl OwnLetters {
             scale.is_finite().then(|| scale.clamp(0.85, 1.2))
         });
         let scale = scale.unwrap_or(1.0);
+        let glyph = self.as_heavy(face, glyph, scale);
         if let Some(pitch) = self.pitch {
             // In the middle of its place, and no wider than that.
             let ink = glyph.bbox[2] - glyph.bbox[0];
@@ -118,6 +142,23 @@ impl OwnLetters {
             width: glyph.width * scale,
             bbox: glyph.bbox.map(|v| v * scale),
         })
+    }
+
+    /// `glyph` of `face` with stems as thick as the document's, once it is set at `scale`.
+    fn as_heavy(&self, face: &EmbeddedFace, glyph: GlyphOutline, scale: f64) -> GlyphOutline {
+        let more = "lihnmrtdbpkuILTEHNDBPRK1".chars().find_map(|at| {
+            let (ours, theirs) = (stem(&self.own(at)?)?, stem(&program_glyph(face.bytes, at).ok()?)?);
+            Some((ours / scale - theirs, theirs))
+        });
+        // A face with serifs has thin strokes, which would go.
+        let Some((more, theirs)) = more else { return glyph };
+        let more = more.clamp(if self.serif { -0.012 } else { -0.4 * theirs }, 0.06);
+        if !more.is_finite() || more.abs() < 0.004 {
+            return glyph;
+        }
+        let contours = thickened(&glyph.contours, more);
+        let Some(bbox) = ink(&contours) else { return glyph };
+        GlyphOutline { bbox, contours, width: glyph.width + more }
     }
 }
 
@@ -156,6 +197,54 @@ fn base_letter(ch: char) -> Option<char> {
 fn without_dot(base: char, contours: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>> {
     let on_the_line = |c: &&Vec<[f64; 2]>| !matches!(base, 'i' | 'j') || ink(std::slice::from_ref(*c)).is_some_and(|b| b[1] < 0.2);
     contours.iter().filter(on_the_line).cloned().collect()
+}
+
+/// How thick the first stroke is across the middle of `glyph`.
+fn stem(glyph: &GlyphOutline) -> Option<f64> {
+    let y = (glyph.bbox[1] + glyph.bbox[3]) / 2.0 + 0.0007;
+    let mut across: Vec<f64> = Vec::new();
+    for contour in &glyph.contours {
+        for (a, b) in contour.iter().zip(contour.iter().cycle().skip(1)) {
+            if (a[1] > y) != (b[1] > y) {
+                across.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]));
+            }
+        }
+    }
+    across.sort_by(f64::total_cmp);
+    let (left, right) = (across.first()?, across.get(1)?);
+    Some(right - left).filter(|w| *w > 0.01 && *w < 0.35)
+}
+
+/// `contours` with every stroke `more` thicker, thinner when negative. Up and down it changes
+/// less, so the letter keeps its height.
+fn thickened(contours: &[Vec<[f64; 2]>], more: f64) -> Vec<Vec<[f64; 2]>> {
+    let out = more / 2.0 * turn(contours).signum();
+    let moved = |contour: &Vec<[f64; 2]>| {
+        let mut points = contour.clone();
+        points.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5);
+        if points.len() > 1 && points.first().zip(points.last()).is_some_and(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-5) {
+            points.pop();
+        }
+        let normal = |a: &[f64; 2], b: &[f64; 2]| {
+            let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+            [(b[1] - a[1]) / length, (a[0] - b[0]) / length]
+        };
+        let before = points.iter().cycle().skip(points.len().saturating_sub(1));
+        let after = points.iter().cycle().skip(1);
+        let shifted = points.iter().zip(before).zip(after).map(|((p, before), after)| {
+            let (n, m) = (normal(before, p), normal(p, after));
+            let reach = (1.0 + n[0] * m[0] + n[1] * m[1]).max(0.5);
+            [p[0] + out * (n[0] + m[0]) / reach, p[1] + 0.4 * out * (n[1] + m[1]) / reach]
+        });
+        shifted.collect()
+    };
+    contours.iter().map(moved).collect()
+}
+
+/// Twice the area inside `contours`, negative when they run clockwise.
+fn turn(contours: &[Vec<[f64; 2]>]) -> f64 {
+    let area = |c: &Vec<[f64; 2]>| -> f64 { c.iter().zip(c.iter().cycle().skip(1)).map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum() };
+    contours.iter().map(area).sum()
 }
 
 /// The box around the ink of `contours`.

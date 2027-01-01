@@ -547,6 +547,17 @@ fn much_longer_text_stays_out_of_the_next_cell() {
     assert!(line.rect[2] < 172.0 && line.size >= 5.0 && line.size < 8.4, "{:?} {}", line.rect, line.size);
 }
 
+/// At its smallest it is set narrower still.
+#[test]
+fn text_far_too_long_is_set_narrow_at_its_smallest() {
+    let mut doc = multi_stream_page(&["BT /F1 12 Tf 72 700 Td (Lunch) Tj ET BT /F1 12 Tf 172 700 Td ($ 240,00) Tj ET"]);
+    let new = "Lunch on board with drinks, fruit and dessert for all of the guests";
+    text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let line = lines.iter().find(|l| l.text == new).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(line.rect[2] < 172.0 && (line.size - 5.0).abs() < 0.01, "{:?} {}", line.rect, line.size);
+}
+
 /// Labels well apart became one box once three of them were in one font.
 #[test]
 fn rows_far_apart_stay_boxes_of_their_own() {

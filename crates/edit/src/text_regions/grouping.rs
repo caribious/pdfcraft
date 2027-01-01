@@ -316,7 +316,7 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
 
 /// The widest step that, repeated, is a paragraph's leading, in sizes: double spacing is up to two
 /// and a half. Rows further apart are labels or cells of their own, and one click takes one.
-const REPEATED_LEADING: f64 = 2.6;
+const REPEATED_LEADING: f64 = crate::text::WIDEST_LEADING;
 
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
@@ -427,7 +427,9 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     return false;
                 }
             }
-            let stated = (prev.origin.state.leading > 0.0).then(|| prev.wrap_leading()).filter(|lead| lead.is_finite() && *lead > tol * 0.4);
+            let stated = (prev.origin.state.leading > 0.0)
+                .then(|| prev.origin.state.leading * prev.origin.k)
+                .filter(|lead| *lead <= REPEATED_LEADING * prev.shown_size() && *lead > tol * 0.4);
             // The next row is not in this block yet. Its gap is only a leading when it matches
             // this one: a blank line is a single wider gap and has no matching step after it.
             let repeated = rows.get(row_at.saturating_add(1)).and_then(|next| {

@@ -4315,6 +4315,40 @@ fn a_subset_keeps_its_letters_and_takes_an_accent_on_them() {
     }
 }
 
+/// So does a font that is no TrueType program: bare CFF, Type 1 and the drawings of a Type 3 font.
+#[test]
+fn a_font_of_any_kind_keeps_its_letters_and_takes_an_accent_on_them() {
+    let file = include_bytes!("../../../packaging/web/caripdf/e2e/proefsoorten.pdf");
+    for (row, font) in ["F1", "F2", "F3"].into_iter().enumerate() {
+        let mut doc = Document::open(Arc::new(file.to_vec())).unwrap();
+        let page = doc.get(pdfcraft_model::pages(&doc)[0].obj).as_dict().cloned().unwrap();
+        let fonts = page.get(b"Resources").and_then(|r| r.as_dict()?.get(b"Font")?.as_dict().cloned()).unwrap();
+        let own = pdfcraft_fonts::document_glyphs(&doc, doc.resolve(fonts.get(font.as_bytes()).unwrap()).as_dict().unwrap()).unwrap();
+        let o = &own[&'o'];
+        assert!((o.width - 0.5).abs() < 0.02 && (o.bbox[3] - 0.46).abs() < 0.04 && !own.contains_key(&'x'), "{font}: {} {:?}", o.width, o.bbox);
+        for new in ["\u{c9}\u{e9}n gebr\u{e4}", "Ren\u{e9} Kova\u{10d}", "Bedankt voor"] {
+            let before = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(before.len(), 3, "{font}");
+            text::replace_block(&mut doc, 0, row, new).unwrap();
+            doc = reopen(&doc);
+            assert_eq!(text::text_blocks(&doc, 0).unwrap()[row].text, new, "{font}");
+            let lines = text::text_lines(&doc, 0).unwrap();
+            let sets = |wanted: &str| lines.iter().any(|l| l.font.starts_with(wanted));
+            assert!(sets(font) && !sets("PCEd") && sets("PCLat") == !new.is_ascii(), "{font} {new}: {lines:?}");
+        }
+    }
+}
+
+/// A file can state the step to its next paragraph as the leading: a text that grows a row put it there.
+#[test]
+fn a_new_row_keeps_off_the_next_paragraph() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (One) Tj 0 -60 TD (Two) Tj 0 -60 TD (Three) Tj ET");
+    let new = "Two and a good many more words than the page is wide, so that they go on in a row below the first one of this paragraph";
+    text::replace_block(&mut doc, 0, 1, new).unwrap();
+    let rows: Vec<(String, f64)> = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| (l.text.clone(), l.baseline()[1])).collect();
+    assert!(rows.len() == 4 && rows.iter().any(|(_, y)| (*y - 625.6).abs() < 0.1), "{rows:?}");
+}
+
 #[test]
 fn a_subset_keeps_its_font_for_glyphs_left_to_the_default_width() {
     let doc = skia_subset_page();

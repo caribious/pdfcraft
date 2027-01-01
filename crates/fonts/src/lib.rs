@@ -10,6 +10,8 @@
 #[cfg(test)]
 mod cjk_scripts;
 mod craft;
+mod document_glyphs;
+pub use document_glyphs::document_glyphs;
 pub mod embedding;
 pub mod fallback;
 mod lookalike;
