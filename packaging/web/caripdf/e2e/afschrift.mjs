@@ -43,7 +43,8 @@ async function main() {
     // A click below the window would land on nothing, or on whatever is there after a scroll.
     const { height } = await js("return { height: window.innerHeight };");
     if (p.y > height - 40) throw new Error(`"${name}" is below the window (${Math.round(p.y)} of ${height}): move it up in maak-proefafschrift.py`);
-    await input("ui.click", p); await sleep(700);
+    // One click is enough, however long a busy computer takes to open the field.
+    await input("ui.click", p); await until(`the row "${name}"`, async () => !!(await openField()), 15000).catch(() => {}); await sleep(300);
     const value = (await openField())?.value;
     check(`a click on "${ROWS[name].text.trim()}" opens that row`, value === ROWS[name].text, JSON.stringify(value));
   };
