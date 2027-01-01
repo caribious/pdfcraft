@@ -306,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "on a Mac the system's own quit takes the close, so the window isn't hidden for it")]
     fn windows_hides_a_visible_window_on_an_uncancelled_close() {
         let close_input = |minimized: Option<bool>| {
             let mut input = egui::RawInput::default();

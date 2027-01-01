@@ -2522,7 +2522,8 @@ fn split_keeps_cancel_before_the_action_on_windows() {
     h.key_press(Key::Tab);
     h.run_steps(2);
     let size = h.get_by_role_and_label(Role::SpinButton, "At most").value().expect("the size limit is a number field");
-    assert!(size.contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
+    // Whichever decimal mark this computer writes.
+    assert!(size.replace(',', ".").contains("0.05") && size.contains("MB"), "the limit keeps its hundredths and its unit: {size}");
 }
 
 #[test]

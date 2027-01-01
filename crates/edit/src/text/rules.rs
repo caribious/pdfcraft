@@ -86,9 +86,9 @@ impl Rules {
         self
     }
 
-    /// Whether one of these lines ([`Self::sorted`]) stands between the boxes `left` and `right`
-    /// and is as high as both, give or take the room above and below their letters.
-    pub(super) fn between(&self, left: &[f64; 4], right: &[f64; 4]) -> bool {
+    /// Where the first of these lines ([`Self::sorted`]) stands that is between the boxes `left` and
+    /// `right` and as high as both, give or take the room above and below their letters.
+    pub(super) fn between(&self, left: &[f64; 4], right: &[f64; 4]) -> Option<f64> {
         // A box ends at its last letter's advance, which can reach a little over the line.
         let slack = 0.1 * (left[3] - left[1]).min(right[3] - right[1]);
         let (from, to) = (left[2] - slack, right[0] + slack);
@@ -97,7 +97,7 @@ impl Rules {
             let room = 0.25 * (text[3] - text[1]);
             rule.bottom <= text[1] + room && rule.top >= text[3] - room
         };
-        self.0.iter().skip(start).take_while(|rule| rule.x <= to).any(|rule| high(rule, left) && high(rule, right))
+        self.0.iter().skip(start).take_while(|rule| rule.x <= to).find(|rule| high(rule, left) && high(rule, right)).map(|rule| rule.x)
     }
 }
 

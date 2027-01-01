@@ -2396,12 +2396,12 @@ pub(crate) fn rewrite_styled_block(
     text: Option<&str>,
     style: &BlockStyle,
     max_glyphs: usize,
-) -> Result<LineEdit, EditError> {
+) -> Result<(LineEdit, f64), EditError> {
     let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
     let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
     let draft = replacement_text(block, text)?;
     if has_no_effective_style_change(block, draft, style) {
-        return Ok(LineEdit { substituted: None });
+        return Ok((LineEdit { substituted: None }, 0.0));
     }
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
@@ -2537,6 +2537,10 @@ pub(crate) fn rewrite_styled_block(
         }
         Ok(width)
     };
+    let inked = chars.iter().rposition(|c| !c.0.is_whitespace()).map_or(0, |last| last.saturating_add(1));
+    let inked = chars.get(..inked).unwrap_or_default();
+    // Text with breaks in it has no width on one row, and no font shows a break.
+    let one_row = if inked.iter().any(|c| row_break(c.0)) { 0.0 } else { measure(inked)? };
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
@@ -2766,7 +2770,7 @@ pub(crate) fn rewrite_styled_block(
         d.set(b"Resources".to_vec(), Object::Dict(res));
     })?;
     crate::draw_on_top(doc, &p, o.ctm, &on_top)?;
-    Ok(LineEdit { substituted })
+    Ok((LineEdit { substituted }, one_row))
 }
 
 #[cfg(test)]

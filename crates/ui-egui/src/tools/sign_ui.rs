@@ -46,9 +46,20 @@ pub struct DigitalIdEntry {
     /// greyed with the reason, and never selectable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unusable: Option<String>,
+    /// The password-protected `.p12` file itself (base64), for an ID a browser was asked to keep:
+    /// it has no disk to read it from again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 impl DigitalIdEntry {
+    /// Whether the ID is saved with the settings: an ID file is, and one a browser was asked to
+    /// keep; the OS key stores' IDs are listed again every time, and one held in memory ends with
+    /// the page.
+    pub(crate) fn kept_between_runs(&self) -> bool {
+        self.kept.is_some() || !["keychain:", "windows:", MEMORY_ID].iter().any(|kind| self.path.starts_with(kind))
+    }
+
     /// The name the saved signature shows: [`Self::sign_name`], or the picker's label for
     /// settings saved before the two were kept apart (its label was the display name then).
     pub(crate) fn signed_name(&self) -> &str {
@@ -93,6 +104,8 @@ pub struct NewIdDraft {
     pub file_password: String,
     /// The chosen file's bytes, when the picker gave them instead of a path (a browser).
     pub file_bytes: Option<zeroize::Zeroizing<Vec<u8>>>,
+    /// Keep the ID in this browser for the next visit. Off until it is asked for: the browser may be shared.
+    pub keep: bool,
 }
 
 impl Default for NewIdDraft {
@@ -110,6 +123,7 @@ impl Default for NewIdDraft {
             file: String::new(),
             file_password: String::new(),
             file_bytes: None,
+            keep: false,
         }
     }
 }
@@ -251,12 +265,6 @@ fn save_new_id_file(dir: &std::path::Path, stem: &str, p12: &[u8]) -> std::io::R
 /// The list path of a digital ID held in memory ([`PdfCraftApp::memory_ids`]).
 const MEMORY_ID: &str = "memory:";
 
-/// Whether the digital ID at list path `path` is saved with the settings: an ID file is; the OS key
-/// stores' IDs are listed again every time, and one held in memory ends with the page.
-pub(crate) fn kept_between_runs(path: &str) -> bool {
-    !["keychain:", "windows:", MEMORY_ID].iter().any(|kind| path.starts_with(kind))
-}
-
 /// A Keychain identity by its `keychain:` reference.
 fn keychain_id(reference: &str) -> Result<DigitalId, String> {
     #[cfg(target_os = "macos")]
@@ -282,6 +290,7 @@ pub fn entry_for(path: &str, c: &Certificate) -> DigitalIdEntry {
         email: c.subject.email().unwrap_or("").to_string(),
         expires: format!("{:04}.{:02}.{:02}", c.not_after.year, c.not_after.month, c.not_after.day),
         unusable: None,
+        kept: None,
     }
 }
 
@@ -313,6 +322,7 @@ fn entry_unusable(u: &sign::windows::Unusable) -> DigitalIdEntry {
         email: String::new(),
         expires: String::new(),
         unusable: Some(u.reason.clone()),
+        kept: None,
     }
 }
 
@@ -454,6 +464,10 @@ impl PdfCraftApp {
         }
         let removed = self.digital_ids.remove(index);
         self.memory_ids.remove(&removed.path);
+        // Nor does a browser keep a key it was asked to forget.
+        if removed.kept.is_some() {
+            self.save_settings();
+        }
         if let Some(d) = self.sign_draft.as_mut() {
             d.confirm_remove = None;
             d.selected = match d.selected {
@@ -473,6 +487,42 @@ impl PdfCraftApp {
         let path = format!("{MEMORY_ID}{name}");
         self.memory_ids.insert(path.clone(), bytes);
         path
+    }
+
+    /// Lists the ID file `bytes` that a browser holds, and keeps it for the next visit when asked.
+    fn add_memory_id(&mut self, name: &str, bytes: zeroize::Zeroizing<Vec<u8>>, cert: &Certificate, keep: bool) -> usize {
+        use base64::Engine as _;
+        let kept = keep.then(|| base64::engine::general_purpose::STANDARD.encode(&bytes));
+        let path = self.keep_id_in_memory(name, bytes);
+        let index = self.add_digital_id(&path, cert);
+        if let Some(entry) = self.digital_ids.get_mut(index) {
+            entry.kept = kept;
+        }
+        // The page can be closed at any moment: what it was asked to keep is written now.
+        if keep {
+            self.save_settings();
+        }
+        index
+    }
+
+    /// Takes the saved list of digital IDs, and back into memory the files a browser kept.
+    pub(crate) fn restore_digital_ids(&mut self, ids: &[DigitalIdEntry]) {
+        use base64::Engine as _;
+        self.digital_ids = ids.to_vec();
+        for entry in ids {
+            let bytes = entry.kept.as_ref().and_then(|kept| base64::engine::general_purpose::STANDARD.decode(kept).ok());
+            if let Some(bytes) = bytes {
+                self.memory_ids.insert(entry.path.clone(), zeroize::Zeroizing::new(bytes));
+            }
+        }
+    }
+
+    /// Trusts a self-signed certificate whose key was just made or opened with its password here:
+    /// one's own signature isn't an unknown identity.
+    fn trust_own(&mut self, cert: &Certificate) {
+        if cert.is_self_signed() {
+            self.trust_certificate(cert.clone());
+        }
     }
 
     /// The `.p12` file of the digital ID at list path `path`.
@@ -521,22 +571,27 @@ impl PdfCraftApp {
             if self.host.files().browser_saves() {
                 // No disk here: it is ready to sign with until the page closes, and downloaded so it can
                 // be used again (Use a Digital ID from a file).
-                let name = format!("{stem}.p12");
+                let taken = |name: &str| self.memory_ids.contains_key(&format!("{MEMORY_ID}{name}"));
+                let names = std::iter::once(format!("{stem}.p12")).chain((2_u32..).map(|n| format!("{stem} {n}.p12")));
+                let name = names.into_iter().find(|name| !taken(name)).unwrap_or_default();
+                let keep = d.keep;
                 self.host.files().write(std::path::Path::new(&name), &p12, craft::host::WriteIntent::SaveAs).map_err(|e| e.to_string())?;
-                let path = self.keep_id_in_memory(&name, zeroize::Zeroizing::new(p12));
-                return Ok(self.add_digital_id(&path, &cert));
+                let index = self.add_memory_id(&name, zeroize::Zeroizing::new(p12), &cert, keep);
+                self.trust_own(&cert);
+                return Ok(index);
             }
             let dir = dir.ok_or("There is no folder to save the digital ID in.")?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let path = save_new_id_file(&dir, &stem, &p12).map_err(|e| e.to_string())?;
             (path, cert)
         };
+        self.trust_own(&cert);
         Ok(self.add_digital_id(&path.to_string_lossy(), &cert))
     }
 
     /// Configure New Digital ID ▸ Use a Digital ID from a file.
     fn import_digital_id(&mut self) -> Result<usize, String> {
-        let (file, picked, cert) = {
+        let (file, picked, cert, keep) = {
             let Some(d) = self.sign_draft.as_ref().map(|d| &d.new_id) else { return Err("nothing to import".into()) };
             let bytes = match &d.file_bytes {
                 Some(bytes) => bytes.clone(),
@@ -546,13 +601,13 @@ impl PdfCraftApp {
                 sign::SignError::WrongPassword => "The password is incorrect.".to_string(),
                 e => e.to_string(),
             })?;
-            (d.file.clone(), d.file_bytes.is_some().then_some(bytes), id.certificate)
+            (d.file.clone(), d.file_bytes.is_some().then_some(bytes), id.certificate, d.keep)
         };
-        let file = match picked {
-            Some(bytes) => self.keep_id_in_memory(&file, bytes),
-            None => file,
-        };
-        Ok(self.add_digital_id(&file, &cert))
+        self.trust_own(&cert);
+        Ok(match picked {
+            Some(bytes) => self.add_memory_id(&file, bytes, &cert, keep),
+            None => self.add_digital_id(&file, &cert),
+        })
     }
 
     /// Sign as …: open the ID, sign, save the signed file (Save As), and show it.
@@ -907,7 +962,7 @@ mod tests {
         app.sign_draft = Some(draft);
         let made = app.create_digital_id_in(None).unwrap();
         let p12 = files.file(std::path::Path::new("Grace Hopper.p12")).expect("the new ID downloads");
-        assert!(!kept_between_runs(&app.digital_ids[made].path), "a page's ID is not saved with the settings");
+        assert!(!app.digital_ids[made].kept_between_runs(), "a page's ID is not saved with the settings");
 
         let sign = |app: &mut PdfCraftApp, selected: usize| {
             let draft = app.sign_draft.as_mut().unwrap();
@@ -931,6 +986,55 @@ mod tests {
         assert_eq!(app.digital_ids[picked].path, "memory:mine.p12");
         assert!(app.remove_digital_id(picked));
         assert!(app.memory_ids.keys().all(|k| k != "memory:mine.p12"), "removing it forgets the key");
+    }
+
+    /// A browser keeps a digital ID for the next visit only when that is asked for, and then as the
+    /// password-protected file it is. A self-signed ID of one's own is trusted where it was made.
+    #[test]
+    fn a_browser_keeps_a_digital_id_when_asked_and_trusts_ones_own() {
+        use craft::host::{AppInfo, Host, ScriptedFiles};
+        use std::sync::Arc;
+
+        let browser = || {
+            let files = Arc::new(ScriptedFiles::new().in_browser());
+            let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+            PdfCraftApp::for_unit_tests_on(Arc::new(host))
+        };
+        let ctx = egui::Context::default();
+        let make = |app: &mut PdfCraftApp, keep: bool| {
+            let mut draft = SignDraft::new(0, None, None, None, &[]);
+            draft.new_id.name = "Grace Hopper".into();
+            draft.new_id.key = KEY_ALGORITHMS.iter().position(|k| k.1 == "p256").unwrap();
+            draft.new_id.password = "secret12".into();
+            draft.new_id.confirm = "secret12".into();
+            draft.new_id.keep = keep;
+            app.sign_draft = Some(draft);
+            app.create_digital_id_in(None).unwrap()
+        };
+        let mut app = browser();
+        app.open_bytes(&ctx, "contract.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        make(&mut app, false);
+        let kept = make(&mut app, true);
+        assert_eq!(app.digital_ids.len(), 2, "a second ID of that name doesn't replace the first");
+        let settings = app.settings_snapshot();
+
+        let mut later = browser();
+        later.apply_settings(&settings);
+        assert_eq!(later.digital_ids, [app.digital_ids[kept].clone()], "only the one asked for is there on the next visit");
+        later.open_bytes(&ctx, "contract.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        let mut draft = SignDraft::new(0, None, None, None, &later.digital_ids);
+        (draft.selected, draft.password) = (Some(0), "wrong".into());
+        later.sign_draft = Some(draft);
+        assert!(later.finish_signing(&ctx).unwrap_err().contains("password"), "its password is still asked for");
+        later.sign_draft.as_mut().unwrap().password = "secret12".into();
+        later.finish_signing(&ctx).unwrap();
+        later.process_picks(&ctx);
+        let (_, id) = later.active_ids().unwrap();
+        let signatures = &later.session.get(id).unwrap().signatures;
+        assert!(signatures.iter().any(|s| s.signed && s.status == pdfcraft_engine::SignatureStatus::Valid), "{signatures:?}");
+
+        assert!(later.remove_digital_id(0));
+        assert_eq!(later.settings_snapshot().signature.digital_ids, Some(Vec::new()), "removed is gone from the browser too");
     }
 
     #[test]
@@ -1062,6 +1166,7 @@ mod tests {
             email: String::new(),
             expires: String::new(),
             unusable: None,
+            kept: None,
         }
     }
 

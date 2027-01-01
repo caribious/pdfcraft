@@ -231,3 +231,4 @@ vello_cpu = { path = "vendor/vello_cpu" }
 # CaribiPDF: the Format text panel without the list buttons it can't apply (vendor/README.md).
 [patch."https://github.com/storytold/craft-libs"]
 craft-text = { path = "vendor/craft-text" }
+craft-behavior = { path = "vendor/craft-behavior" }

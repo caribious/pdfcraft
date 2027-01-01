@@ -25,6 +25,13 @@ list button the app reports as unsupported instead of drawing it disabled (`form
 **When a merge moves the craft-libs revision, copy the crate again from that revision and redo both changes,
 or drop the patch once PdfCraft makes lists.**
 
+## craft-behavior
+
+CaribiPDF only. `crates/behavior` of craft-libs at the same revision, without its `tests` directory. Two changes:
+`Cargo.toml` writes out the workspace's keys, and a number field also reads a number typed with the other decimal
+mark (`25.4` where the computer writes `25,4`) instead of dropping it: `NumberCodec::read_other_mark` in
+`src/codec.rs`, tested by `a_number_takes_either_decimal_mark`. **Renew it with craft-text, above.**
+
 ## Window-stack provenance after the egui 0.37 migration
 
 The checked-in, resolved Cargo graph pins `winit` to storytold/winit

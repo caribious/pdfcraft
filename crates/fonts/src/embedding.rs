@@ -20,10 +20,11 @@ pub fn face_key(name: &str) -> String {
     name.rsplit('+').next().unwrap_or(name).chars().filter(char::is_ascii_alphanumeric).flat_map(char::to_lowercase).collect()
 }
 
-/// Full, approved faces of the source family. This never silently selects another family.
+/// Full, approved faces of the source family, or the open face drawn to its measures
+/// ([`crate::lookalike`]). This never silently selects any other family.
 pub fn matching_faces(name: &str) -> Vec<&'static crate::EmbeddedFace> {
     let key = face_key(name);
-    crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).collect()
+    crate::CRAFT_FONTS.iter().filter(|f| face_key(f.family) == key || face_key(&f.name()) == key).chain(crate::lookalike::face(&key)).collect()
 }
 
 /// Whether a complete font program can show every non-newline character.

@@ -495,3 +495,43 @@ fn an_amount_in_a_column_keeps_its_right_edge_as_it_grows() {
         assert!((was[edge / 2] - now[edge / 2]).abs() < 0.1, "heading at {x}: {was:?} -> {now:?}");
     }
 }
+
+/// A longer description ran over the amount beside it. It is set narrower, and smaller when that is
+/// not enough, so it ends before the amount, or before the line drawn between them.
+#[test]
+fn text_that_outgrows_its_cell_is_set_tighter() {
+    let style = text::BlockStyle::default();
+    let lunch = "BT /F1 10 Tf 72 700 Td (Lunch) Tj ET BT /F1 10 Tf 172 700 Td ($ 240,00) Tj ET";
+    let edit = |content: &str, at: usize, new: &str, style: &text::BlockStyle| {
+        let mut doc = multi_stream_page(&[content]);
+        text::rewrite_block(&mut doc, 0, at, Some(new), style).unwrap();
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let b = blocks.iter().find(|b| b.text == new).unwrap_or_else(|| panic!("{new} is a box of its own: {blocks:?}"));
+        (b.rect, b.size)
+    };
+    // It fits: nothing changes.
+    let (rect, size) = edit(lunch, 0, "Lunch on board", &style);
+    assert!((size - 10.0).abs() < 0.01 && (rect[2] - 141.5).abs() < 0.5, "{rect:?} {size}");
+    // A little too long: narrower, at its own size.
+    let (rect, size) = edit(lunch, 0, "Lunch on board, wine", &style);
+    assert!((size - 10.0).abs() < 0.01 && rect[2] <= 157.0 && rect[2] > 150.0, "{rect:?} {size}");
+    // Much too long: smaller as well.
+    let (rect, size) = edit(lunch, 0, "Lunch on board, wine and fruit", &style);
+    assert!((7.0..9.9).contains(&size) && rect[2] <= 157.0 && rect[2] > 150.0, "{rect:?} {size}");
+    assert!((rect[0] - 72.0).abs() < 0.1, "it starts where it did: {rect:?}");
+    // A line between them is where the cell ends.
+    let (rect, _) = edit(&format!("0.5 w 150 690 m 150 715 l S {lunch}"), 0, "Lunch on board today", &style);
+    assert!(rect[2] <= 148.5 && rect[2] > 140.0, "{rect:?}");
+    // An amount set from the right has the text before it beside it.
+    let amounts = "BT /F1 10 Tf 300 700 Td (Discount) Tj ET BT /F1 10 Tf 377.76 700 Td (5,00) Tj ET \
+                   BT /F1 10 Tf 372.2 660 Td (15,00) Tj ET BT /F1 10 Tf 366.64 620 Td (115,00) Tj ET";
+    let wide = edit(amounts, 1, "1.234.567,00", &style).0;
+    assert!(wide[0] > 351.0 && (wide[2] - 397.22).abs() < 0.6, "{wide:?}");
+    // A size that is asked for is the size it gets, and nothing beside it means no limit.
+    let (_, size) = edit("BT /F1 10 Tf 72 700 Td (Lunch) Tj ET", 0, "Lunch on board with wine and fruits", &style);
+    assert!((size - 10.0).abs() < 0.01);
+    let asked = text::BlockStyle { size: Some(10.0), ..Default::default() };
+    let mut doc = multi_stream_page(&[lunch]);
+    text::rewrite_block(&mut doc, 0, 0, Some("Lunch on board with wine and fruits"), &asked).unwrap();
+    assert!(text::text_lines(&doc, 0).unwrap().iter().filter(|l| l.text.contains("Lunch")).all(|l| (l.size - 10.0).abs() < 0.01));
+}

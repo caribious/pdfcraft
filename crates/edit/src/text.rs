@@ -44,6 +44,7 @@ pub mod forms;
 mod interp;
 mod lines;
 mod rewrite;
+mod cells;
 mod rules;
 
 #[cfg(test)]
@@ -167,6 +168,8 @@ pub struct TextLine {
     /// it, or the gap between them stands at one edge on several rows.
     /// Rows don't join across it ([`rules::Rules`]).
     after_rule: bool,
+    /// Where the vertical line between this text and the text before it stands, when one is drawn.
+    rule: Option<f64>,
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in
     /// (see [`fallback::continues_font`]).
     edited: Option<usize>,

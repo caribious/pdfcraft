@@ -158,6 +158,9 @@ fn create_signing_id(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(3);
     assert_eq!(h.state().digital_ids.len(), 1);
     assert!(std::path::Path::new(&h.state().digital_ids[0].path).exists(), "saved as a .p12");
+    // One's own new ID is trusted here. What follows is about a signer nobody has trusted yet.
+    assert_eq!(h.state().session.trusted_certificates().len(), 1, "one's own ID is no unknown identity");
+    h.state_mut().apply_trusted_certificates(Vec::new());
     h.get_by_label("Grace Hopper");
     h.get_by_label("Continue").click();
     h.run_steps(2);
@@ -803,6 +806,7 @@ fn os_store_identities_are_not_persisted() {
             email: String::new(),
             expires: "2030.01.01".into(),
             unusable: None,
+            kept: None,
         });
     }
     let saved = app.settings_snapshot();
@@ -832,6 +836,7 @@ fn windows_store_identity_does_not_ask_for_a_file_password() {
         email: String::new(),
         expires: "2030.01.01".into(),
         unusable: None,
+        kept: None,
     });
     let draft = h.state_mut().sign_draft.as_mut().unwrap();
     draft.step = SignStep::Choose;
@@ -862,6 +867,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         email: String::new(),
         expires: String::new(),
         unusable: Some("its private key can't be opened: the key is missing from its key store (Windows error 0x80090016)".into()),
+        kept: None,
     });
     let ctx_h = h.ctx.clone();
     h.state_mut().start_signing(&ctx_h, 0, None, None, None);
@@ -884,6 +890,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         email: String::new(),
         expires: "2030.01.01".into(),
         unusable: None,
+        kept: None,
     });
     let ctx_h = h.ctx.clone();
     h.state_mut().start_signing(&ctx_h, 0, None, None, None);

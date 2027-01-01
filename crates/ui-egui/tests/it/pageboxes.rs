@@ -676,3 +676,20 @@ fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
     let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");
     assert_eq!(notice, None, "no box is outside, so there is nothing to say");
 }
+
+/// A number field reads `25.4` where the computer writes `25,4`, and the other way round: a
+/// keyboard's decimal key types either. What could be a thousands mark stays refused.
+#[test]
+fn a_number_takes_either_decimal_mark() {
+    use craft::behavior::{NumberCodec, quantity::Reader};
+    for (own, other) in [(',', '.'), ('.', ',')] {
+        let codec = NumberCodec::new(Reader::new().decimal(own).unit_tagged("mm", 2.0, 7), 2);
+        let read = |text: String| codec.parse_unrounded(&text, None).ok().map(|(number, note)| (number, note.unit));
+        assert_eq!(read(format!("25{own}4")), Some((Some(25.4), None)));
+        assert_eq!(read(format!("25{other}4")), Some((Some(25.4), None)), "{other} where {own} is written");
+        assert_eq!(read(format!("2{other}5 mm")), Some((Some(5.0), Some(7))), "with its unit");
+        for odd in [format!("1{other}234"), format!("1{other}2{other}3"), format!("1{own}2{other}3"), format!("{other}5x")] {
+            assert_eq!(read(odd.clone()), None, "{odd}");
+        }
+    }
+}

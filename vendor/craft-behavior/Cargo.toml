@@ -1,0 +1,29 @@
+# PdfCraft patch: craft-behavior of craft-libs 6dc4623c, with the workspace keys written out. See ../README.md.
+[package]
+autotests = false
+name = "craft-behavior"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/craft-libs"
+rust-version = "1.95"
+description = "Pure UI behaviours for craft-ui: press lifecycle, drags, navigation, layout rules and edit events, with no egui"
+
+[dependencies]
+emath = { version = "0.37", default-features = false }
+kurbo = "0.13"
+# `Intent` carries AccessKit actions; the one data crate beyond layer 0 and emath.
+accesskit = "0.25"
+smallvec = "1"
+bitflags = "2"
+craft-host = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+# Decimal digits of every script in typed numbers (`quantity`); craft-host already brings it in.
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+# Value types readers hold in `Tracked` derive its `PlainData` marker.
+craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
+
+# The dock layout is a persisted shape.
+serde = { version = "1", features = ["derive"] }

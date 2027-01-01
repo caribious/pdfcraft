@@ -417,7 +417,7 @@ trailer << /Root 1 0 R >>
 
     /// The live notices that say a list stops at the structure-walk limit.
     pub(crate) fn limit_notices(h: &Harness<'static, PdfCraftApp>) -> usize {
-        h.query_all_by_label_contains("the most PdfCraft reads").filter(|n| n.accesskit_node().role() == Role::Status).count()
+        h.query_all_by_label_contains(crate::i18n::shown_name("the most PdfCraft reads")).filter(|n| n.accesskit_node().role() == Role::Status).count()
     }
 
     #[test]

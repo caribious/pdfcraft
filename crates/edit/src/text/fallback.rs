@@ -210,10 +210,38 @@ pub fn strip_subset_tag(name: &str) -> &str {
 
 pub(crate) fn source_family(base_font: &str) -> crate::added::Family {
     let name = base_font.to_ascii_lowercase();
-    if ["courier", "mono", "consolas", "menlo", "monaco", "lucida console"].iter().any(|s| name.contains(s)) {
+    if ["courier", "mono", "consolas", "menlo", "monaco", "lucida console", "inconsolata", "typewriter", "cascadia"].iter().any(|s| name.contains(s))
+    {
         crate::added::Family::Courier
     } else if !name.contains("sans")
-        && ["times", "serif", "roman", "mincho", "cambria", "georgia", "palatino", "garamond"].iter().any(|s| name.contains(s))
+        && [
+            "times",
+            "serif",
+            "roman",
+            "mincho",
+            "cambria",
+            "caladea",
+            "georgia",
+            "palatino",
+            "garamond",
+            "antiqua",
+            "baskerville",
+            "bodoni",
+            "didot",
+            "minion",
+            "charter",
+            "schoolbook",
+            "bookman",
+            "caslon",
+            "cochin",
+            "hoefler",
+            "sabon",
+            "merriweather",
+            "playfair",
+            "constantia",
+        ]
+        .iter()
+        .any(|s| name.contains(s))
     {
         crate::added::Family::Times
     } else {

@@ -351,6 +351,10 @@ fn configure(ui: &mut egui::Ui, d: &mut SignDraft, asked: &mut Asked) {
             TextField::new(tl!("Password"), Bind::bound(&mut n.file_password)).masked().show(ui);
         });
     }
+    // Elsewhere an ID is a file on disk, and is listed again anyway.
+    if cfg!(target_arch = "wasm32") {
+        Checkbox::new(Bind::bound(&mut n.keep)).label(tl!("Keep this ID in this browser (its password is still asked for)")).show(ui);
+    }
     error(ui, &d.error);
 }
 

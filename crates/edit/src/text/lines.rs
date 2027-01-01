@@ -521,7 +521,8 @@ fn text_lines_in(
         // A line belongs to one stream piece. Within it, PDF producers often put every word
         // in its own BT/ET: geometry and text state, not object boundaries, define a line.
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
-        let after_rule = columns.contains(&at) || lines.last().is_some_and(|l| rules.between(&l.rect, &s.rect));
+        let rule = lines.last().and_then(|l| rules.between(&l.rect, &s.rect));
+        let after_rule = rule.is_some() || columns.contains(&at);
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
@@ -601,6 +602,7 @@ fn text_lines_in(
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
                 after_rule,
+                rule,
                 edited: s.edited,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
@@ -927,6 +929,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
             after_rule: false,
+            rule: None,
             edited: s.edited,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {

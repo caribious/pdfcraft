@@ -95,4 +95,22 @@ await step("sign", async () => {
   check("the signed PDF verifies", /Proef Tekenaar/.test(JSON.stringify(report.steps[1])) && /has not been modified since this signature/.test(JSON.stringify(report.steps[1])), JSON.stringify(report.steps[1]).slice(0, 200));
 });
 
+// Kept in this browser when that is asked for: after the page is opened anew it is there, signs with
+// its password, and is the user's own, so the signature is valid.
+await step("keep a digital ID", async () => {
+  const again = async () => { await s("Page.navigate", { url: "about:blank" }); await sleep(500); await open(); await sleep(1000); await api("ui.command", { id: "sign.certify_invisible" }); await sleep(800); };
+  await again();
+  check("an ID nobody asked to keep is gone with the page", (await widgets("Confirm Password")).length > 0 && !(await widgets("Proef Tekenaar")).length);
+  await fill("Name", "Bewaarde Tekenaar"); await fill("Password", "geheim123"); await fill("Confirm Password", "geheim123");
+  await press("CheckBox", "Keep this ID in this browser (its password is still asked for)");
+  await h.shot("id-bewaren");
+  await download(null, "the digital ID", () => press("Button", "Save"));
+  await again();
+  check("a kept ID is there on the next visit", (await widgets("Bewaarde Tekenaar")).length > 0);
+  await press("Button", "Continue"); await fill("Digital ID password", "geheim123");
+  await download(null, "the signed PDF", () => press("Button", "Sign")); await sleep(1500);
+  const bar = JSON.stringify(await widgets()); await h.shot("eigen-handtekening");
+  check("one's own signature is valid", !/unknown|couldn't be verified/i.test(bar) && /valid/i.test(bar), (bar.match(/"[^"]*(signature|valid|unknown)[^"]*"/gi) ?? []).slice(0, 4).join(" "));
+});
+
 finish();

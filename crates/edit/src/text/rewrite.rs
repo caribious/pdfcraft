@@ -1241,7 +1241,8 @@ fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLi
     SourceFont { metrics, reuse, space }
 }
 
-/// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
+/// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now. Text
+/// that grew into what stands beside it is set tighter ([`super::cells`]).
 pub(crate) fn rewrite_block_from(
     doc: &mut Document,
     page: usize,
@@ -1251,6 +1252,32 @@ pub(crate) fn rewrite_block_from(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
+    let cell = super::cells::Cell::of(doc, page, &lines, block, text, style);
+    let Some(cell) = cell else { return Ok(lay_out_block(doc, page, lines, block, text, style, max_glyphs)?.0) };
+    let mut set = doc.clone();
+    let (edit, width) = lay_out_block(&mut set, page, lines.clone(), block, text, style, max_glyphs)?;
+    if let Some(tighter) = cell.tightened(width, style) {
+        let mut tight = doc.clone();
+        // What can't be set tighter stays as wide as it is.
+        if let Ok((edit, _)) = lay_out_block(&mut tight, page, lines, block, text, &tighter, max_glyphs) {
+            *doc = tight;
+            return Ok(edit);
+        }
+    }
+    *doc = set;
+    Ok(edit)
+}
+
+/// Writes the paragraph, and says how wide its text is on one row.
+fn lay_out_block(
+    doc: &mut Document,
+    page: usize,
+    lines: Vec<TextLine>,
+    block: usize,
+    text: Option<&str>,
+    style: &BlockStyle,
+    max_glyphs: usize,
+) -> Result<(LineEdit, f64), EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
@@ -1288,7 +1315,7 @@ pub(crate) fn rewrite_block_from(
     // face, when it has one that can draw the text.
     let style = &*page_bitmap_faces(doc, page, &b, &lines, text.unwrap_or(&b.editor_text), style);
     if let Some(edit) = text.and_then(|draft| rewrite_changed_words(doc, page, &b, &lines, draft, style, max_glyphs)) {
-        return Ok(edit);
+        return Ok((edit, 0.0));
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
@@ -1411,6 +1438,7 @@ pub(crate) fn rewrite_block_from(
         width
     };
     let right_edge = if anchored_right { right_edge } else { width };
+    let one_row = advance.of(text.trim_end());
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));
     let font = choose_font(
@@ -1506,7 +1534,7 @@ pub(crate) fn rewrite_block_from(
         }
     })?;
     crate::draw_on_top(doc, &p, emit.ctm, &on_top)?;
-    Ok(LineEdit { substituted: font.substituted })
+    Ok((LineEdit { substituted: font.substituted }, one_row))
 }
 
 /// How far a word's letters reach above and below its baseline, in em: capitals, digits and
