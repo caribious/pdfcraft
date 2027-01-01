@@ -159,7 +159,12 @@ pub(super) fn continues_font(line: &TextLine, s: &Shown) -> bool {
 /// A line that began with a substitute run takes the source font of a later run, so the next
 /// replacement starts from the line's own font again.
 pub(super) fn adopt_source_font(line: &mut TextLine, s: &Shown) {
-    if line.edited.is_some() && line.font.starts_with("PCEd") && !s.font.starts_with(b"PCEd") {
+    // Letters filled up for the font's missing ones, in a document set in the face they come from.
+    let filled = line.font.starts_with("PCLat") && !s.font.starts_with(b"PC") && same_base_font(&line.base_font, &s.base_font);
+    if filled && let Some((name, _)) = line.origin.state.font.as_mut() {
+        *name = String::from_utf8_lossy(&s.font).into_owned();
+    }
+    if filled || (line.edited.is_some() && line.font.starts_with("PCEd") && !s.font.starts_with(b"PCEd")) {
         line.font = String::from_utf8_lossy(&s.font).into_owned();
         line.base_font = s.base_font.clone();
         line.font_id = s.font_id.clone();

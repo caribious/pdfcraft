@@ -104,7 +104,8 @@ const step = async (name, f, file = three) => {
 };
 
 // Three lines of Helvetica, set as Word sets them: one string a line.
-const LETTERS = join(HERE, "proefletters.pdf");
+// In the output folder, where the command line may read.
+const LETTERS = join(OUT, "proefletters.pdf"); writeFileSync(LETTERS, readFileSync(join(HERE, "proefletters.pdf")));
 const letter = join(OUT, "brief.pdf"), large = join(OUT, "groot.pdf"), invoice = join(OUT, "factuur.pdf");
 // An invoice: a table with lines, then rows whose columns only the gaps between them show.
 const wide = (t) => [...t].reduce((w, ch) => w + (/\d|\$/.test(ch) ? 6.672 : ch === "%" ? 10.668 : 3.336), 0);

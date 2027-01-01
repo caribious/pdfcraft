@@ -4181,6 +4181,10 @@ fn a_subset_without_a_space_glyph_keeps_its_font_when_editing_words() {
 /// `/W` lists most used glyphs, writes 0 for some it dropped, and leaves `a` and `y` to `/DW`;
 /// `z` has a ToUnicode entry but no glyph in the program (its CID is past the last glyph).
 fn skia_subset_page() -> Document {
+    skia_subset_page_in("BAAAAA+SampleSans")
+}
+
+fn skia_subset_page_in(base_font: &str) -> Document {
     // Inter's glyph ids: P 375, o 790, l 736, a 507, n 773, d 597, G 141, e 614, r 852, m 766, y 998, space 1777.
     let mut doc = text_page(
         "BT /F3 12 Tf 72 700 Td <0177031602E001FB03050255> Tj ET \
@@ -4200,14 +4204,14 @@ fn skia_subset_page() -> Document {
         .collect();
     let descriptor = Dict::from_iter([
         (b"Type".to_vec(), Object::name("FontDescriptor")),
-        (b"FontName".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"FontName".to_vec(), Object::name(base_font)),
         (b"Flags".to_vec(), Object::Int(32)),
         (b"FontFile2".to_vec(), Object::Ref(program)),
     ]);
     let cid_font = Dict::from_iter([
         (b"Type".to_vec(), Object::name("Font")),
         (b"Subtype".to_vec(), Object::name("CIDFontType2")),
-        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"BaseFont".to_vec(), Object::name(base_font)),
         (b"CIDToGIDMap".to_vec(), Object::name("Identity")),
         (b"DW".to_vec(), Object::Int(562)),
         (b"W".to_vec(), Object::Array(widths)),
@@ -4216,7 +4220,7 @@ fn skia_subset_page() -> Document {
     let font = Dict::from_iter([
         (b"Type".to_vec(), Object::name("Font")),
         (b"Subtype".to_vec(), Object::name("Type0")),
-        (b"BaseFont".to_vec(), Object::name("BAAAAA+SampleSans")),
+        (b"BaseFont".to_vec(), Object::name(base_font)),
         (b"Encoding".to_vec(), Object::name("Identity-H")),
         (b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(cid_font)])),
         (b"ToUnicode".to_vec(), Object::Ref(unicode)),
@@ -4290,21 +4294,24 @@ fn a_long_draft_in_a_font_without_a_space_works_out_the_space_width_once() {
 /// that doesn't look like the text. The font keeps the letters it has, and the accent goes on its own.
 #[test]
 fn a_subset_keeps_its_letters_and_takes_an_accent_on_them() {
-    for (new, missing) in [("Poland \u{e0} \u{e9}", 2), ("\u{c9}ol\u{e8}ne m\u{e0}rm", 3), ("Poland \u{161} and \u{e9}m", 2)] {
-        let mut doc = skia_subset_page();
-        text::replace_block(&mut doc, 0, 0, new).unwrap();
-        let doc = reopen(&doc);
-        let read: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
-        assert!(read.iter().any(|l| l == new), "{new} reads back as it was typed: {read:?}");
-        let content = page_content(&doc);
-        let sets = |font: &str| content.matches(font).count();
-        assert!(sets("/F3 ") > 1 && sets("/PCEd") == 0 && sets("/PCLat ") >= missing - 1, "{new}: {content}");
-        // Typed once more without the accents, it is all in the document's font again.
-        let mut doc = doc;
-        let at = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == new).unwrap();
-        text::replace_block(&mut doc, 0, at, "Poland and more").unwrap();
-        let line = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().find(|l| l.text == "Poland and more").unwrap();
-        assert_eq!(line.font, "F3", "after {new}");
+    // The letters filled up are in the bundled Inter: a document in Inter has to tell them from its own.
+    for base_font in ["BAAAAA+SampleSans", "BAAAAA+Inter-Regular"] {
+        for (new, missing) in [("Poland \u{e0} \u{e9}", 2), ("\u{c9}ol\u{e8}ne m\u{e0}rm", 3), ("Poland \u{161} and \u{e9}m", 2)] {
+            let mut doc = skia_subset_page_in(base_font);
+            text::replace_block(&mut doc, 0, 0, new).unwrap();
+            let doc = reopen(&doc);
+            let read: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+            assert!(read.iter().any(|l| l == new), "{new} reads back as it was typed: {read:?}");
+            let content = page_content(&doc);
+            let sets = |font: &str| content.matches(font).count();
+            assert!(sets("/F3 ") > 1 && sets("/PCEd") == 0 && sets("/PCLat ") >= missing - 1, "{new}: {content}");
+            // Typed once more without the accents, it is all in the document's font again.
+            let mut doc = doc;
+            let at = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == new).unwrap();
+            text::replace_block(&mut doc, 0, at, "Poland and more").unwrap();
+            let line = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().find(|l| l.text == "Poland and more").unwrap();
+            assert_eq!(line.font, "F3", "after {new}");
+        }
     }
 }
 
