@@ -104,6 +104,7 @@ const step = async (name, f, file = three) => {
 };
 
 // Three lines of Helvetica, set as Word sets them: one string a line.
+const LETTERS = join(HERE, "proefletters.pdf");
 const letter = join(OUT, "brief.pdf"), large = join(OUT, "groot.pdf"), invoice = join(OUT, "factuur.pdf");
 // An invoice: a table with lines, then rows whose columns only the gaps between them show.
 const wide = (t) => [...t].reduce((w, ch) => w + (/\d|\$/.test(ch) ? 6.672 : ch === "%" ? 10.668 : 3.336), 0);
@@ -331,11 +332,11 @@ await step("edit an invoice", async () => {
   await retype([450, 584], "$ 254,72", "$ 18.254,72");
   await h.shot("factuur");
   const before = await save();
-  await retype([90, 704], "Dinner", "Dinner on board with drinks");
+  await retype([90, 704], "Dinner", "Dinner on board, drinks, fruit and dessert");
   await h.shot("factuur-lang");
   // The line between the two cells stands at 182; at its own size the text would end well past it.
   const row = ask(await save(), "text_lines", { page: 1 })[0].lines.filter((l) => l.rect[1] < 100);
-  const long = row.find((l) => l.text.trim() === "Dinner on board with drinks"), amount = row.find((l) => l.text.trim() === "$ 240,00");
+  const long = row.find((l) => l.text.trim() === "Dinner on board, drinks, fruit and dessert"), amount = row.find((l) => l.text.trim() === "$ 240,00");
   check("text too long for its cell is set tighter and stays in it", !!long && long.rect[2] <= 182.1 && Math.abs((amount?.rect[0] ?? 0) - 186) < 0.5 && row.length === 2, JSON.stringify(row.map((l) => [l.text, l.rect, l.size])));
   const lines = ask(before, "text_lines", { page: 1 })[0].lines;
   const has = (t) => lines.find((l) => l.text.trim() === t);
@@ -343,6 +344,26 @@ await step("edit an invoice", async () => {
   check("the amount beside the changed per cent stays", Math.abs((has("$ 382,08")?.rect[2] ?? 0) - 470) < 0.5 && !!has("21%"));
   check("a longer amount ends where its column does", Math.abs((has("$ 18.254,72")?.rect[2] ?? 0) - 470) < 0.5, JSON.stringify(has("$ 18.254,72")?.rect));
 }, invoice);
+
+// ---- letters a font lacks ----
+// proefletters.pdf is two lines printed by Chrome from Inter (assets/fonts), which leaves in the file
+// only the letters they use: an accent goes on the letter that is there, and the rest stays.
+await step("letters the font lacks", async () => {
+  const size = { w: 300, h: 224.88 };
+  const field = async () => (await api("ui.inspect", { focused: true })).widgets.find((w) => w.role === "MultilineTextInput")?.value;
+  await api("ui.command", { id: "edit.edit_text" }); await sleep(2000);
+  const at = ask(LETTERS, "text_lines", { page: 1 })[0].lines[0].rect;
+  for (const [was, now] of [["Bedankt voor uw boeking", "\u00c9\u00e9n caf\u00e9 in Belgi\u00eb"], ["\u00c9\u00e9n caf\u00e9 in Belgi\u00eb", "Bedankt, Ren\u00e9 Kova\u010d"]]) {
+    await input("ui.click", await place([at[0] + 20, size.h - (at[1] + at[3]) / 2], size)); await until("the field", async () => (await field()) !== undefined, 15000).catch(() => {});
+    check(`the field holds "${was}"`, (await field()) === was, JSON.stringify(await field()));
+    await key("A", { command: true }); await input("ui.type", { text: now }); await sleep(300);
+    await input("ui.click", await place([250, 30], size)); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);
+    await h.shot("letters");
+    const f = await save();
+    const p = ask(f, "text_paragraphs", { page: 1 })[0].paragraphs, lines = ask(f, "text_lines", { page: 1 })[0].lines;
+    check(`"${now}" stays in the document's letters`, p.length === 2 && p[0].editor_text === now && !/Helvetica/.test(JSON.stringify(lines)) && /\+Inter/.test(JSON.stringify(lines.filter((l) => l.rect[1] < at[3]))), JSON.stringify([p.map((x) => x.editor_text), lines.map((l) => l.font ?? l.base_font)]));
+  }
+}, LETTERS);
 
 // ---- the form ----
 await step("fill the form", async () => {

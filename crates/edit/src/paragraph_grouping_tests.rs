@@ -535,3 +535,24 @@ fn text_that_outgrows_its_cell_is_set_tighter() {
     text::rewrite_block(&mut doc, 0, 0, Some("Lunch on board with wine and fruits"), &asked).unwrap();
     assert!(text::text_lines(&doc, 0).unwrap().iter().filter(|l| l.text.contains("Lunch")).all(|l| (l.size - 10.0).abs() < 0.01));
 }
+
+/// Long text goes on getting smaller, down to five points, rather than over the amount beside it.
+#[test]
+fn much_longer_text_stays_out_of_the_next_cell() {
+    let mut doc = multi_stream_page(&["BT /F1 12 Tf 72 700 Td (Lunch) Tj ET BT /F1 12 Tf 172 700 Td ($ 240,00) Tj ET"]);
+    let new = "Lunch on board with drinks, fruit and dessert";
+    text::rewrite_block(&mut doc, 0, 0, Some(new), &text::BlockStyle::default()).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let line = lines.iter().find(|l| l.text == new).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(line.rect[2] < 172.0 && line.size >= 5.0 && line.size < 8.4, "{:?} {}", line.rect, line.size);
+}
+
+/// Labels well apart became one box once three of them were in one font.
+#[test]
+fn rows_far_apart_stay_boxes_of_their_own() {
+    let rows = |step: f64| (0..4).map(|i| format!("BT /F1 12 Tf 72 {} Td (Label {i}) Tj ET ", 700.0 - step * f64::from(i))).collect::<String>();
+    let boxes = |step: f64| text::text_blocks(&multi_stream_page(&[&rows(step)]), 0).unwrap().len();
+    assert_eq!(boxes(33.0), 4);
+    // Double spacing is still one paragraph.
+    assert_eq!(boxes(29.0), 1);
+}

@@ -32,6 +32,26 @@ pub(crate) fn face(key: &str) -> Option<&'static EmbeddedFace> {
     faces.get(at)
 }
 
+macro_rules! standard {
+    ($family:literal: $($style:literal $file:literal),+) => {
+        [$(EmbeddedFace::new($family, $style, &["Latn"], include_bytes!(concat!("../../../assets/fonts/standard/", $file, ".otf")))),+]
+    };
+}
+
+static SANS: [EmbeddedFace; 4] = standard!("Sans": "Regular" "Sans", "Bold" "SansBold", "Italic" "SansItalic", "Bold Italic" "SansBoldItalic");
+static SERIF: [EmbeddedFace; 4] = standard!("Serif": "Regular" "Serif", "Bold" "SerifBold", "Italic" "SerifItalic", "Bold Italic" "SerifBoldItalic");
+
+/// The plain face with or without serifs that the page is drawn with when a font isn't embedded.
+pub fn standard_face(serif: bool, bold: bool, italic: bool) -> &'static EmbeddedFace {
+    let [regular, heavy, slanted, both] = if serif { &SERIF } else { &SANS };
+    match (bold, italic) {
+        (false, false) => regular,
+        (true, false) => heavy,
+        (false, true) => slanted,
+        (true, true) => both,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::embedding::{covers, matching_faces};

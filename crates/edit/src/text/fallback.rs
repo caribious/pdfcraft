@@ -432,6 +432,7 @@ pub(super) fn type3_font(
     family: crate::added::Family,
     bold: bool,
     max_glyphs: usize,
+    own: Option<&super::own_letters::OwnLetters>,
 ) -> Result<Type3Fallback, EditError> {
     let (faces, hebrew) = type3_faces(text, family, bold)?;
     // Each unique character once, in order of first appearance.
@@ -450,8 +451,11 @@ pub(super) fn type3_font(
     // text keeps the Hebrew face and takes each character it lacks from the next face that has it.
     // A variation selector has no outline anywhere: it takes a glyph slot of its own below, so the
     // face is chosen by the characters that have outlines.
-    let named: Vec<char> = chars.iter().copied().filter(|ch| !is_variation_selector(*ch)).collect();
-    if named.is_empty() {
+    let mut named: Vec<char> = chars.iter().copied().filter(|ch| !is_variation_selector(*ch)).collect();
+    let faces = if own.is_some() { pdfcraft_fonts::document_latin_fonts(bold) } else { faces };
+    if let Some(own) = own {
+        named.retain(|ch| own.glyph(*ch).is_none());
+    } else if named.is_empty() {
         return Err(EditError::Invalid("replacement text is empty".into()));
     }
     let face = if hebrew { faces.first().copied() } else { fallback_face(&faces, &named, |face, ch| japanese_glyph_from(face, ch).is_ok()) }
@@ -462,7 +466,9 @@ pub(super) fn type3_font(
     let per_font = max_glyphs.clamp(1, MAX_TYPE3_GLYPHS);
     let mut glyphs = Vec::with_capacity(chars.len());
     for (i, ch) in chars.into_iter().enumerate() {
-        let drawn = if is_variation_selector(ch) {
+        let drawn = if let Some(glyph) = own.and_then(|own| own.glyph(ch)) {
+            Some((glyph_path(&glyph), glyph.width))
+        } else if is_variation_selector(ch) {
             Some((SELECTOR_GLYPH_PROC.to_vec(), 0.0))
         } else {
             // The chosen face first, then the faces after it (Hebrew text takes a character the

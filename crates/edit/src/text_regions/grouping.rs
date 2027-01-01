@@ -314,6 +314,10 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
         && (leading - gap).abs() > scale * 0.08 + 0.5
 }
 
+/// The widest step that, repeated, is a paragraph's leading, in sizes: double spacing is up to two
+/// and a half. Rows further apart are labels or cells of their own, and one click takes one.
+const REPEATED_LEADING: f64 = 2.6;
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -435,7 +439,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     && first.size.min(nfirst.size) >= first.size.max(nfirst.size) * 0.4
                     && (nframe[0] - frame[0]).abs() < tol;
                 let scale = gap.abs().max(ngap.abs());
-                if same && ngap > tol * 0.8 && scale < tol * 4.0 && (ngap - gap).abs() <= scale * 0.08 + 0.5 { Some(gap) } else { None }
+                if same && ngap > tol * 0.8 && scale < tol * REPEATED_LEADING && (ngap - gap).abs() <= scale * 0.08 + 0.5 { Some(gap) } else { None }
             });
             // A lone row with none of those: the step to the row after it is the leading of the
             // paragraph it opens, and the gap above it is a heading's or a blank line's when it

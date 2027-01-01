@@ -159,6 +159,11 @@ pub fn japanese_glyph_from(face: &crate::EmbeddedFace, ch: char) -> Result<Glyph
     glyph_in_face(face.bytes, ch)
 }
 
+/// The bounded outline and advance of `ch` in any font program, a document's own included.
+pub fn program_glyph(bytes: &[u8], ch: char) -> Result<GlyphOutline, GlyphError> {
+    glyph_in_face(bytes, ch)
+}
+
 fn glyph_in_face(bytes: &[u8], ch: char) -> Result<GlyphOutline, GlyphError> {
     let Ok(font) = FontRef::new(bytes) else { return Err(GlyphError::Missing) };
     let loc = LocationRef::default();

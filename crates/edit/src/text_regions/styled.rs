@@ -1,4 +1,6 @@
+use super::super::fallback::glyph_path;
 use super::super::interp::TextState;
+use super::super::own_letters::{OwnLetters, letter_by_letter};
 use super::grouping::{across, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
@@ -14,6 +16,8 @@ const MAX_STYLED_FALLBACK_BATCHES: usize = 64;
 
 struct FallbackGroup {
     face: &'static EmbeddedFace,
+    /// The document font these letters are drawn to go with ([`super::super::own_letters`]).
+    own: Option<String>,
     seen: std::collections::HashSet<char>,
     glyphs: Vec<Type3Glyph>,
     positions: Vec<usize>,
@@ -81,6 +85,17 @@ impl FontResolver<'_> {
         }
         let family = pdfcraft_fonts::embedding::names(&bytes).map_or_else(|_| source.base_font.clone(), |(family, _)| family);
         self.embed_face(key, &bytes, &family, "the source font could not be loaded").map(Some)
+    }
+
+    /// The letters of `source`'s font, when `text` needs more than them and they are most of it.
+    fn own_letters(&self, source: &TextLine, text: &str) -> Option<OwnLetters> {
+        let metrics = self.metrics.get(&source.font)?;
+        let has = |ch: char| source_encodes(metrics, ch.encode_utf8(&mut [0; 4]));
+        if text.chars().all(|ch| row_break(ch) || has(ch)) {
+            return None;
+        }
+        let space = source_space(self.doc, self.fonts, metrics);
+        OwnLetters::of(self.doc, self.fonts, source, space).filter(|own| own.most_of(text, has))
     }
 
     fn embed_face(&mut self, key: String, bytes: &[u8], family: &str, missing_message: &str) -> Result<String, EditError> {
@@ -255,6 +270,16 @@ impl CharacterPreparation<'_> {
                 None => (None, None),
             };
             let start = range.start;
+            // Letters the document's font lacks are drawn to go with its own, unless another font,
+            // weight or slant is asked for.
+            let asked = style.family.is_some() || style.bold.is_some() || style.resource.is_some();
+            let asked = asked
+                || overrides
+                    .get(&index)
+                    .is_some_and(|range| range.family.is_some() || range.bold.is_some() || range.italic.is_some() || range.resource.is_some());
+            let own = (!asked && outline_name.is_none() && program_name.is_none() && existing_thai.is_none() && letter_by_letter(span))
+                .then(|| resolver.own_letters(source, span))
+                .flatten();
             for (offset, ch) in draft.get(range).unwrap_or_default().char_indices() {
                 // A row break moves to the next row instead of asking a font for a glyph. The CR
                 // of a CRLF stays a `\r` the rows skip, so the pair is one break; every other break
@@ -278,6 +303,8 @@ impl CharacterPreparation<'_> {
                     name.clone()
                 } else if let Some(name) = resolver.encodable_font(source, &text, requested)? {
                     name
+                } else if let Some(glyph) = own.as_ref().and_then(|own| own.glyph(ch)) {
+                    fallback.prepare_own(source, ch, &glyph, chars.len())?
                 } else if needs_type3(&text) {
                     // The text's own font, before a range changed it, could draw the character: the
                     // font of any run the line was joined from (a later subset may be the one that
@@ -334,6 +361,34 @@ impl FallbackBuilder {
         }
     }
 
+    /// Takes `glyph`, drawn to go with the letters of `source`'s font, for `ch`.
+    fn prepare_own(&mut self, source: &TextLine, ch: char, glyph: &pdfcraft_fonts::GlyphOutline, position: usize) -> Result<String, EditError> {
+        let of = |group: &FallbackGroup| group.own.as_ref() == Some(&source.font);
+        let at = self.groups.iter().position(of).unwrap_or(self.groups.len());
+        if at == self.groups.len() {
+            let face = pdfcraft_fonts::document_latin_fonts(source.bold).first().copied().ok_or_else(|| no_fallback_font(&ch.to_string()))?;
+            self.groups.push(FallbackGroup {
+                face,
+                own: Some(source.font.clone()),
+                seen: Default::default(),
+                glyphs: Vec::new(),
+                positions: Vec::new(),
+            });
+        }
+        let group = self.groups.get_mut(at).ok_or_else(|| EditError::Invalid("the fallback face is missing".into()))?;
+        if group.seen.insert(ch) {
+            if self.glyphs >= self.budget {
+                return Err(EditError::Invalid("the replacement needs too many letters its font lacks; edit a smaller paragraph".into()));
+            }
+            let code = u8::try_from((group.glyphs.len() % self.per_font).saturating_add(1))
+                .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
+            group.glyphs.push(Type3Glyph { code, ch, path: glyph_path(glyph), width: glyph.width });
+            self.glyphs = self.glyphs.saturating_add(1);
+        }
+        group.positions.push(position);
+        Ok(String::new())
+    }
+
     fn prepare(
         &mut self,
         source: &TextLine,
@@ -349,9 +404,9 @@ impl FallbackBuilder {
         } else {
             let (faces, _) = type3_faces(text, source_family(&source.base_font), source.bold)?;
             let face = fallback_face(&faces, &[ch], |face, ch| japanese_glyph_from(face, ch).is_ok()).ok_or_else(|| no_fallback_font(text))?;
-            let index = self.groups.iter().position(|group| std::ptr::eq(group.face, face)).unwrap_or_else(|| {
+            let index = self.groups.iter().position(|group| group.own.is_none() && std::ptr::eq(group.face, face)).unwrap_or_else(|| {
                 let index = self.groups.len();
-                self.groups.push(FallbackGroup { face, seen: Default::default(), glyphs: Vec::new(), positions: Vec::new() });
+                self.groups.push(FallbackGroup { face, own: None, seen: Default::default(), glyphs: Vec::new(), positions: Vec::new() });
                 index
             });
             self.names.insert(key, index);

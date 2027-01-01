@@ -4286,6 +4286,28 @@ fn a_long_draft_in_a_font_without_a_space_works_out_the_space_width_once() {
     assert!(calls <= 8, "the space width was worked out {calls} times for {} characters", draft.len());
 }
 
+/// A letter the subset lacks used to put the whole paragraph in Helvetica, or to come from a face
+/// that doesn't look like the text. The font keeps the letters it has, and the accent goes on its own.
+#[test]
+fn a_subset_keeps_its_letters_and_takes_an_accent_on_them() {
+    for (new, missing) in [("Poland \u{e0} \u{e9}", 2), ("\u{c9}ol\u{e8}ne m\u{e0}rm", 3), ("Poland \u{161} and \u{e9}m", 2)] {
+        let mut doc = skia_subset_page();
+        text::replace_block(&mut doc, 0, 0, new).unwrap();
+        let doc = reopen(&doc);
+        let read: Vec<String> = text::text_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        assert!(read.iter().any(|l| l == new), "{new} reads back as it was typed: {read:?}");
+        let content = page_content(&doc);
+        let sets = |font: &str| content.matches(font).count();
+        assert!(sets("/F3 ") > 1 && sets("/PCEd") == 0 && sets("/PCLat ") >= missing - 1, "{new}: {content}");
+        // Typed once more without the accents, it is all in the document's font again.
+        let mut doc = doc;
+        let at = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text == new).unwrap();
+        text::replace_block(&mut doc, 0, at, "Poland and more").unwrap();
+        let line = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().find(|l| l.text == "Poland and more").unwrap();
+        assert_eq!(line.font, "F3", "after {new}");
+    }
+}
+
 #[test]
 fn a_subset_keeps_its_font_for_glyphs_left_to_the_default_width() {
     let doc = skia_subset_page();
@@ -4364,7 +4386,7 @@ fn letters_a_subset_dropped_take_another_font_whatever_its_widths_say() {
     let mut grown = doc.clone();
     assert!(text::replace_block(&mut grown, 0, 0, "20wwewewe").unwrap().substituted.is_some(), "the new letters need another font");
     let lines = text::text_lines(&reopen(&grown), 0).unwrap();
-    assert!(lines.iter().filter(|l| !l.text.trim().is_empty()).all(|l| l.font != "F3"), "{lines:?}");
+    assert!(lines.iter().filter(|l| l.text.contains(['w', 'e'])).all(|l| l.font != "F3"), "{lines:?}");
 }
 
 #[test]

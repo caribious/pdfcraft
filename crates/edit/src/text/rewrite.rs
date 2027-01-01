@@ -89,7 +89,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         )?),
         None => {
             if needs_type3(&text) {
-                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs)?;
+                let fallback = type3_font(doc, &mut fonts_res, &text, source_family(&target.base_font), target.bold, max_glyphs, None)?;
                 let runs = type3_encode(&fallback, &shown)
                     .ok_or_else(|| EditError::Invalid(format!("\"{text}\" can't be shown by the {} fallback", fallback.family)))?;
                 let size = font_size_before(&ops, first).unwrap_or(target.size);
@@ -1272,14 +1272,15 @@ pub(crate) fn rewrite_block_from(
 fn lay_out_block(
     doc: &mut Document,
     page: usize,
-    lines: Vec<TextLine>,
+    mut lines: Vec<TextLine>,
     block: usize,
     text: Option<&str>,
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<(LineEdit, f64), EditError> {
     let blocks = group_blocks(&lines);
-    let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    let mut b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
+    super::own_letters::take_source_font(&mut b, &mut lines);
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
     // that operation before writing anything; whole-paragraph `align` remains supported.
     if style.aligns.iter().any(Option::is_some) {
@@ -1350,13 +1351,21 @@ fn lay_out_block(
         (Some(em), true, true) => (size / em, old_size),
         _ => (size, old_size),
     };
+    // Letters the document's font lacks are drawn to go with its own (`own_letters`).
+    let plain = style.family.is_none() && style.bold.is_none();
+    let own = (!reuse && upright && plain && !first.visual_order && super::own_letters::letter_by_letter(&flat))
+        .then(|| super::own_letters::OwnLetters::of(doc, &fonts_res, first, source.space))
+        .flatten()
+        .filter(|own| source.metrics.as_ref().is_some_and(|m| own.most_of(&flat, |ch| source_encodes(m, ch.encode_utf8(&mut [0; 4])))));
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
     let visual_indic = source.metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
     let hebrew = flat.chars().any(crate::bidi::is_hebrew);
     let mut source_advances: HashMap<char, Option<f64>> = source
         .metrics
         .as_ref()
-        .filter(|_| !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && needs_type3(&flat))
+        .filter(|_| {
+            !reuse && upright && !hebrew && !visual_indic && style.family.is_none() && style.bold.is_none() && (own.is_some() || needs_type3(&flat))
+        })
         .map(|m| {
             let mut advances = HashMap::new();
             for ch in flat.chars() {
@@ -1411,9 +1420,9 @@ fn lay_out_block(
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
-    let type3 = if !reuse && needs_type3(&flat) {
+    let type3 = if !reuse && (own.is_some() || needs_type3(&flat)) {
         let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
-        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
+        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs, own.as_ref())?)
     } else {
         None
     };
