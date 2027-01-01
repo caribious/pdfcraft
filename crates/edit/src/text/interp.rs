@@ -573,7 +573,7 @@ impl Shown {
     /// offset across it (for upright text: the user-space x, x and y). A vertical run goes along
     /// its column instead, the way the pen moves: for upright text down, with the column's x
     /// across.
-    fn span(&self) -> ((f64, f64), f64, f64, f64) {
+    pub(super) fn span(&self) -> ((f64, f64), f64, f64, f64) {
         let m = self.tm.then(&self.state.ctm);
         let dir = match self.state.vertical {
             Some(w1) => direction(&Matrix([m.0[2] * w1.signum(), m.0[3] * w1.signum(), 0.0, 0.0, 0.0, 0.0])),
@@ -1313,15 +1313,7 @@ pub(super) fn interpret(
                     }
                 }
                 // A clip's points were taken above: what is clipped to isn't drawn as a line.
-                match op.op.as_slice() {
-                    b"f" | b"F" | b"f*" => carry.rules.filled(&path_pts),
-                    b"S" | b"s" => carry.rules.stroked(&path_pts),
-                    b"n" => {}
-                    _ => {
-                        carry.rules.filled(&path_pts);
-                        carry.rules.stroked(&path_pts);
-                    }
-                }
+                carry.rules.painted(&op.op, &path_pts);
                 path_box = None;
                 path_pts.clear();
                 shape_pending = None;

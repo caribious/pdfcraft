@@ -517,10 +517,16 @@ fn paragraph_gaps(
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
 /// font stated at a hundred points would swallow every row on the page.
-fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left_margin: f64) -> bool {
+pub(super) fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left_margin: f64) -> bool {
     // A turned row's edges are not horizontal, so its right edge is not where it was put. The
     // angle comes out of `atan2`, so an upright row carries a residue rather than a plain zero.
-    if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
+    if b.rotation.abs() > 0.01 {
+        return false;
+    }
+    if amount_set_from_the_right(b, lines) {
+        return true;
+    }
+    if b.lines.len() != 1 {
         return false;
     }
     let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
@@ -557,6 +563,48 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left
         }
     }
     right_aligned && !left_aligned
+}
+
+/// Whether `text` is an amount: a number, with the currency, sign or per cent around it.
+fn is_amount(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().any(|c| c.is_ascii_digit())
+        && text.chars().all(|c| {
+            c.is_ascii_digit()
+                || c.is_whitespace()
+                || matches!(c, '.' | ',' | '-' | '\u{2212}' | '+' | '(' | ')' | '%' | '$' | '€' | '£' | '¥' | '\'')
+        })
+}
+
+/// Whether `b` is an amount in a column of amounts that end at one edge.
+///
+/// Amounts with as many digits both start and end together, which says nothing of the side they are
+/// set from: only the ones that share a single edge with this one do.
+fn amount_set_from_the_right(b: &TextBlock, lines: &[TextLine]) -> bool {
+    const SAME_EDGE: f64 = 0.75;
+    if b.rows.len() != 1 || !is_amount(&b.editor_text) || b.editor_text.ends_with(char::is_whitespace) {
+        return false;
+    }
+    // How many of the other rows share only the right edge, and only the left.
+    let sides = |amounts: bool| {
+        let others = lines.iter().enumerate().filter(|(i, other)| !b.lines.contains(i) && is_amount(&other.text) == amounts);
+        others.fold((0_usize, 0_usize), |(right, left), (_, other)| {
+            let same = |edge: usize| other.rect.get(edge).zip(b.rect.get(edge)).is_some_and(|(a, b)| (a - b).abs() <= SAME_EDGE);
+            match (same(0), same(2)) {
+                (false, true) => (right.saturating_add(1), left),
+                (true, false) => (right, left.saturating_add(1)),
+                _ => (right, left),
+            }
+        })
+    };
+    match sides(true) {
+        // Every amount is as wide as this one: the column's heading tells.
+        (0, 0) => {
+            let (right, left) = sides(false);
+            right > left
+        }
+        (right, left) => right > left,
+    }
 }
 
 /// `style` with a single range that covers all of `draft` and sets only what a paragraph's style

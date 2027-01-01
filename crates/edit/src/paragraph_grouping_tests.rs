@@ -414,3 +414,67 @@ fn a_line_drawn_between_two_cells_parts_them() {
         }
     }
 }
+
+/// An invoice's columns with no line between them: "6%" and "$ 382,08" stood in one box, so
+/// changing the percentage moved the amount. A gap at the same edge on three rows is a column.
+#[test]
+fn a_gap_that_stands_on_three_rows_parts_the_columns() {
+    let texts = |content: &str| text::text_blocks(&multi_stream_page(&[content]), 0).unwrap().iter().map(|b| b.text.clone()).collect::<Vec<_>>();
+    let row = |y: i32, left: &str, x: f64, amount: &str| format!("BT /F1 10 Tf 300 {y} Td ({left}) Tj {x} 0 Td ({amount}) Tj ET\n");
+    // The percentages end at one edge; the amounts start where their width puts them.
+    let invoice = [row(700, "6%", 26.0, "$ 382,08"), row(660, "6%", 24.5, "$ 1254,72"), row(620, "6%", 26.0, "$ 254,72")];
+    assert_eq!(texts(&invoice.concat()), ["6%", "$ 382,08", "6%", "$ 1254,72", "6%", "$ 254,72"]);
+    // The amounts start at one edge; what is before them has any width.
+    let names = [row(700, "Lunch", 38.0, "$ 12"), row(660, "Lunches", 49.0, "$ 14"), row(620, "Lu", 23.0, "$ 9")];
+    let at_one_edge = [row(700, "Lunch", 41.0, "$ 12"), row(660, "Lunchs", 41.0, "$ 14"), row(620, "Lunch", 41.0, "$ 9")];
+    assert_eq!(texts(&names.concat()).len(), 3, "gaps at edges of their own are spaces");
+    assert_eq!(texts(&at_one_edge.concat()).len(), 6);
+    // Two rows are no column, a word space is no gap, and an item keeps its number.
+    assert_eq!(texts(&invoice[..2].concat()).len(), 2);
+    assert_eq!(texts(&[row(700, "6%", 17.0, "$ 1"), row(660, "6%", 17.0, "$ 2"), row(620, "6%", 17.0, "$ 3")].concat()).len(), 3);
+    assert_eq!(
+        texts(&[row(700, "1.", 18.0, "One"), row(660, "2.", 18.0, "Two"), row(620, "3.", 18.0, "Three")].concat()),
+        ["1. One", "2. Two", "3. Three"]
+    );
+}
+
+/// The amounts of an invoice end at one edge. Two with as many digits also start at one, which
+/// was taken for a column set from the left: a digit typed into one pushed it out of its column.
+#[test]
+fn an_amount_in_a_column_keeps_its_right_edge_as_it_grows() {
+    // Helvetica's digits are 5.56 wide at 10 points, its comma and point 2.78.
+    let width = |text: &str| text.chars().map(|c| if c.is_ascii_digit() { 5.56 } else { 2.78 }).sum::<f64>();
+    let column = |amounts: &[&str], from_the_right: bool| {
+        let rows = amounts.iter().enumerate().map(|(i, a)| {
+            let x = if from_the_right { 400.0 - width(a) } else { 360.0 };
+            format!("BT /F1 10 Tf {x} {} Td ({a}) Tj ET\n", 700 - 40 * i)
+        });
+        multi_stream_page(&[&rows.collect::<String>()])
+    };
+    let edges =
+        |doc: &Document, text: &str| text::text_blocks(doc, 0).unwrap().iter().find(|b| b.text == text).map(|b| [b.rect[0], b.rect[2]]).unwrap();
+    let amounts = ["595,00", "170,00", "5.355,00", "12,00"];
+    for (at, amount) in amounts.iter().enumerate() {
+        let mut doc = column(&amounts, true);
+        let new = format!("18{amount}");
+        text::rewrite_block(&mut doc, 0, at, Some(&new), &text::BlockStyle::default()).unwrap();
+        let [_, right] = edges(&doc, &new);
+        assert!((right - 400.0).abs() < 0.1, "{amount} -> {new} ends at {right}");
+        // Numbers set from the left still grow to the right.
+        let mut doc = column(&amounts, false);
+        text::rewrite_block(&mut doc, 0, at, Some(&new), &text::BlockStyle::default()).unwrap();
+        let [left, _] = edges(&doc, &new);
+        assert!((left - 360.0).abs() < 0.1, "{amount} -> {new} starts at {left}");
+    }
+
+    // Amounts of one width line up on both edges: the heading over them tells the side.
+    for (x, edge) in [(377.22, 2), (369.42, 0)] {
+        let mut doc = multi_stream_page(&[&format!(
+            "BT /F1 10 Tf {x} 740 Td (Price) Tj ET BT /F1 10 Tf 369.42 700 Td (382,08) Tj ET BT /F1 10 Tf 369.42 660 Td (254,72) Tj ET"
+        )]);
+        let was = edges(&doc, "382,08");
+        text::rewrite_block(&mut doc, 0, 1, Some("1382,08"), &text::BlockStyle::default()).unwrap();
+        let now = edges(&doc, "1382,08");
+        assert!((was[edge / 2] - now[edge / 2]).abs() < 0.1, "heading at {x}: {was:?} -> {now:?}");
+    }
+}

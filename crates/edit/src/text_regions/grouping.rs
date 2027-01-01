@@ -259,10 +259,14 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
 /// Does a row open with a list marker? A bullet or a dash, or an ordered marker — digits (or a
 /// single letter) followed by `.` or `)` and then a space or the row's end, so prose such as
 /// `1.5` or `Dr. Smith` is left alone.
-fn opens_with_marker(text: &str) -> bool {
+pub(crate) fn opens_with_marker(text: &str) -> bool {
     let Some(first) = text.chars().next() else { return false };
     if matches!(first, '•' | '◦' | '▪' | '‣' | '⁃' | '*' | '-' | '–' | '—') {
         return true;
+    }
+    // Word sets its bullets in Symbol or Wingdings, whose characters read as U+F000 to U+F0FF.
+    if matches!(first, '\u{f020}'..='\u{f0ff}') {
+        return text.chars().nth(1).is_none_or(char::is_whitespace);
     }
     if !first.is_ascii_digit() && !first.is_ascii_alphabetic() {
         return false;
@@ -601,6 +605,22 @@ fn median_size(sizes: impl Iterator<Item = f64>) -> Option<f64> {
     let middle = sizes.len() / 2;
     let upper = sizes.get(middle).copied()?;
     if sizes.len().is_multiple_of(2) { sizes.get(middle.saturating_sub(1)).map(|lower| (lower + upper) / 2.0) } else { Some(upper) }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::opens_with_marker;
+
+    #[test]
+    fn a_bullet_from_a_symbol_font_is_a_marker() {
+        for item in ["\u{f0b7} Mail the invoice", "\u{f0a7}", "• One", "- Two", "3. Three"] {
+            assert!(opens_with_marker(item), "{item:?}");
+        }
+        // Words in a symbol font are no bullet.
+        for text in ["\u{f061}\u{f062} ab", "1.5 m", "Dr. Smith"] {
+            assert!(!opens_with_marker(text), "{text:?}");
+        }
+    }
 }
 
 #[cfg(test)]

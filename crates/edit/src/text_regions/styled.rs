@@ -2588,6 +2588,8 @@ pub(crate) fn rewrite_styled_block(
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    let from_right =
+        !centered && first.upright() && rows.len() == 1 && super::super::rewrite::right_anchored_row(block, lines, crop[2] - 36.0, crop[0] + 36.0);
     let source_leading = block
         .rows
         .windows(2)
@@ -2634,7 +2636,11 @@ pub(crate) fn rewrite_styled_block(
         let w = measured.get(row_index).copied().unwrap_or(0.0);
         // The row's own alignment, or the paragraph's.
         let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
-        let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
+        let align = asked.unwrap_or(match (centered, from_right) {
+            (true, _) => crate::added::Align::Center,
+            (_, true) => crate::added::Align::Right,
+            _ => crate::added::Align::Left,
+        });
         let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };

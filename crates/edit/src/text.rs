@@ -163,7 +163,8 @@ pub struct TextLine {
     /// Chinese/Japanese word split), from `/PCSoft`'s `/N`; 1 when the marker carried none
     /// (#2529). Meaningless otherwise.
     soft_gap: usize,
-    /// A vertical line is drawn between this text and the text before it: a table cell's side.
+    /// A table's cell ends before this text: a vertical line is drawn between it and the text before
+    /// it, or the gap between them stands at one edge on several rows.
     /// Rows don't join across it ([`rules::Rules`]).
     after_rule: bool,
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in

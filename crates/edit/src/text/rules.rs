@@ -1,6 +1,9 @@
-//! The upright lines a page draws: the sides of a table's cells, which part the words either side.
+//! Where a table's cells end: at the upright lines a page draws, and at the gaps that stand at one
+//! edge row after row.
 
-use super::interp::Pt;
+use std::collections::{HashMap, HashSet};
+
+use super::interp::{Pt, Shown};
 
 /// How thick a filled bar can be and still be a line, in points.
 const MAX_THICKNESS: f64 = 2.0;
@@ -42,8 +45,18 @@ impl Rules {
         }
     }
 
+    /// The lines of a path that the operator `paint` ends.
+    pub(super) fn painted(&mut self, paint: &[u8], points: &[Pt]) {
+        if matches!(paint, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") {
+            self.filled(points);
+        }
+        if matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*") {
+            self.stroked(points);
+        }
+    }
+
     /// The thin upright bars of a filled path.
-    pub(super) fn filled(&mut self, points: &[Pt]) {
+    fn filled(&mut self, points: &[Pt]) {
         for path in subpaths(points).filter(|path| path.len() >= 3) {
             let over = |pick: fn(&Pt) -> f64| path.iter().map(pick).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
             let ((left, right), (bottom, top)) = (over(|p| p.1), over(|p| p.2));
@@ -54,7 +67,7 @@ impl Rules {
     }
 
     /// The upright straight sides of a stroked path.
-    pub(super) fn stroked(&mut self, points: &[Pt]) {
+    fn stroked(&mut self, points: &[Pt]) {
         for path in subpaths(points) {
             // A rectangle closes itself.
             let closing = path.last().filter(|p| p.0 == b'r').into_iter().chain(path.first());
@@ -86,4 +99,52 @@ impl Rules {
         };
         self.0.iter().skip(start).take_while(|rule| rule.x <= to).any(|rule| high(rule, left) && high(rule, right))
     }
+}
+
+/// The narrowest gap between two columns, in line heights. A word space is about a third of this.
+const MIN_COLUMN_GAP: f64 = 0.7;
+/// The rows a gap has to stand on to be a column's.
+const MIN_COLUMN_ROWS: usize = 3;
+
+/// Which of `shown` start a column of a table that draws no lines: the gap before them ends at one
+/// edge, or starts at one, on several rows. A list item's text stays with its number or bullet.
+pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
+    // Each wide gap: what it comes before, its two edges, and the row it is on.
+    let mut gaps: Vec<(usize, [i64; 2], i64)> = Vec::new();
+    let mut row = String::new();
+    // Where the run before ended: its direction, end and offset across.
+    let mut before: Option<((f64, f64), f64, f64)> = None;
+    // Quarter points: a producer rounds its positions, and a column's edge is the same on each row.
+    let edge = |v: f64| (v * 4.0).round() as i64;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    for (i, s) in shown.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && s.state.render_mode != 3) {
+        let height = s.frame[3] - s.frame[1];
+        let (dir, start, end, across) = s.span();
+        let same_row = before.filter(|(was, _, offset)| near(was.0, dir.0) && near(was.1, dir.1) && (offset - across).abs() < height * 0.1);
+        match same_row.map(|(_, ended, _)| (ended, start - ended)) {
+            Some((ended, gap)) if gap > -height => {
+                let item = super::regions::opens_with_marker(row.trim()) && !row.trim().contains(char::is_whitespace);
+                if gap >= height * MIN_COLUMN_GAP && !item {
+                    gaps.push((i, [edge(ended), edge(start)], edge(across)));
+                }
+                if gap > height * 0.15 {
+                    row.push(' ');
+                }
+            }
+            _ => row.clear(),
+        }
+        row.push_str(&s.text);
+        before = Some((dir, end, across));
+    }
+    // The rows each edge is on, its neighbours counted in: 100.1 and 100.15 are one edge.
+    let mut rows: [HashMap<i64, HashSet<i64>>; 2] = Default::default();
+    for (_, edges, baseline) in &gaps {
+        for (rows, edge) in rows.iter_mut().zip(edges) {
+            for near in [edge.saturating_sub(1), *edge, edge.saturating_add(1)] {
+                rows.entry(near).or_default().insert(*baseline);
+            }
+        }
+    }
+    let stands = |edges: &[i64; 2]| rows.iter().zip(edges).any(|(rows, edge)| rows.get(edge).is_some_and(|on| on.len() >= MIN_COLUMN_ROWS));
+    gaps.iter().filter(|(_, edges, _)| stands(edges)).map(|(i, ..)| *i).collect()
 }

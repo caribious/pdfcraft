@@ -507,8 +507,9 @@ fn text_lines_in(
         blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
     }
     let rules = std::mem::take(&mut carry.rules).sorted();
+    let columns = super::rules::column_starts(&shown);
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
-    for mut s in shown {
+    for (at, mut s) in shown.into_iter().enumerate() {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
         // separate logical line. Put its letters into visual order before joining the
         // surrounding glyphs; the completed line is recovered to typing order below.
@@ -520,7 +521,7 @@ fn text_lines_in(
         // A line belongs to one stream piece. Within it, PDF producers often put every word
         // in its own BT/ET: geometry and text state, not object boundaries, define a line.
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
-        let after_rule = lines.last().is_some_and(|l| rules.between(&l.rect, &s.rect));
+        let after_rule = columns.contains(&at) || lines.last().is_some_and(|l| rules.between(&l.rect, &s.rect));
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
