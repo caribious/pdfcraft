@@ -331,10 +331,12 @@ await step("edit an invoice", async () => {
   await retype([450, 584], "$ 254,72", "$ 18.254,72");
   await h.shot("factuur");
   const before = await save();
-  await retype([90, 704], "Dinner", "Dinner on board, drinks and dessert");
+  await retype([90, 704], "Dinner", "Dinner on board with drinks");
   await h.shot("factuur-lang");
-  const long = ask(await save(), "text_lines", { page: 1 })[0].lines.filter((l) => l.rect[0] < 180 && l.rect[1] > 690 && l.rect[3] < 720);
-  check("text too long for its cell is set tighter and stays in it", long.length > 0 && long.every((l) => l.rect[2] <= 182.1) && /dessert/.test(long.map((l) => l.text).join("")), JSON.stringify(long.map((l) => [l.text, l.rect, l.size])));
+  // The line between the two cells stands at 182; at its own size the text would end well past it.
+  const row = ask(await save(), "text_lines", { page: 1 })[0].lines.filter((l) => l.rect[1] < 100);
+  const long = row.find((l) => l.text.trim() === "Dinner on board with drinks"), amount = row.find((l) => l.text.trim() === "$ 240,00");
+  check("text too long for its cell is set tighter and stays in it", !!long && long.rect[2] <= 182.1 && Math.abs((amount?.rect[0] ?? 0) - 186) < 0.5 && row.length === 2, JSON.stringify(row.map((l) => [l.text, l.rect, l.size])));
   const lines = ask(before, "text_lines", { page: 1 })[0].lines;
   const has = (t) => lines.find((l) => l.text.trim() === t);
   check("the cell beside the changed one stays", Math.abs((has("$ 240,00")?.rect[0] ?? 0) - 186) < 0.5 && !!has("Dinner"), JSON.stringify(lines.map((l) => l.text)));
