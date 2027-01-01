@@ -317,7 +317,11 @@ await step("edit an invoice", async () => {
   await api("ui.command", { id: "edit.edit_text" }); await sleep(2000);
   const field = async () => (await api("ui.inspect", { focused: true })).widgets.find((w) => w.role === "MultilineTextInput")?.value;
   const retype = async (at, was, text) => {
-    await input("ui.click", await place(at)); await sleep(700);
+    // One click is enough, however long a busy computer takes to open the field.
+    const since = Date.now();
+    await input("ui.click", await place(at)); await until(`the field of "${was}"`, async () => (await field()) !== undefined, 15000).catch(() => {});
+    if (process.env.E2E_DEBUG) console.log("  ", was, Date.now() - since, "ms");
+    if (process.env.E2E_DEBUG && (await field()) === undefined) { await h.shot("klik-weg"); console.log("  ", JSON.stringify(await place(at)), JSON.stringify((await state()).active).slice(0, 900)); }
     check(`a click on "${was}" opens that cell alone`, (await field()) === was, JSON.stringify(await field()));
     await key("A", { command: true }); await input("ui.type", { text }); await sleep(300);
     await input("ui.click", await place([560, 400])); await until("the field to close", async () => (await field()) === undefined, 5000); await sleep(600);

@@ -1077,7 +1077,6 @@ pub(crate) fn paragraph_controls(
     doc: &pdfcraft_engine::Document,
     parts: &PagePartsOutput,
     geo: PageGeometry<'_>,
-    adding_text: bool,
 ) -> Option<Edit> {
     let press = parts.press.as_ref().filter(|p| matches!(p.owner, Owner::Paragraph { .. }));
     let hovered = match parts.hovered {
@@ -1106,7 +1105,9 @@ pub(crate) fn paragraph_controls(
             .and_then(|(_, block)| blocks.get(block).zip(boxes.get(block).copied()).map(|(l, b)| (block, l, b)));
         let mut clicked = None;
         edit = edit.or_else(|| width_frame(ui, body, session, doc, page, framed, geo, &mut clicked));
-        if adding_text && let Some(block) = clicked {
+        // A click inside the box that a width handle took, without a drag: the handles cover a narrow
+        // box, whose text could not be opened at all.
+        if let Some(block) = clicked {
             edit = edit.or_else(|| open_by_click(session, doc, page, block, None, geo));
         }
     }
@@ -1686,6 +1687,42 @@ mod tests {
         drag(&mut h, edge, edge - vec2((lower[2] - lower[0] - 50.0) as f32 * k, 0.0));
         assert!(rows_of(&h, "Iota").unwrap() > lower_rows, "the lower paragraph rewrapped");
         assert_eq!(rows_of(&h, "Alpha"), Some(after_upper), "the upper one kept its width");
+    }
+
+    /// The width handles reach into the box, and over all of a narrow one ("6%" on an invoice, seen
+    /// small): a click there, not a drag, is a click on the text and opens it.
+    #[test]
+    fn a_click_on_a_width_handle_inside_the_box_opens_the_paragraph() {
+        for from_left in [true, false] {
+            let mut app = crate::PdfCraftApp::for_unit_tests();
+            app.open_bytes(&egui::Context::default(), "two.pdf", None, two_paragraphs()).unwrap();
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
+                crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+                app
+            });
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            assert!(h.state_mut().execute(&ctx, "edit.edit_text"));
+            h.run_steps(2);
+            let id = h.state().views[0].id;
+            let block = h.state().session.get(id).unwrap().text_blocks(0).into_iter().find(|b| b.text.starts_with("Alpha")).unwrap();
+            let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+            let k = r.width() / 400.0;
+            let middle = r.top() + (300.0 - (block.rect[1] + block.rect[3]) as f32 / 2.0) * k;
+            let at = if from_left {
+                pos2(r.left() + block.rect[0] as f32 * k + 1.0, middle)
+            } else {
+                pos2(r.left() + block.rect[2] as f32 * k - 1.0, middle)
+            };
+            h.hover_at(at);
+            h.run_steps(2);
+            h.drag_at(at);
+            h.run_steps(1);
+            h.drop_at(at);
+            h.run_steps(4);
+            let open = h.state().views[0].session.line_editor.as_ref().map(|e| e.text.clone());
+            assert!(open.as_deref().is_some_and(|t| t.starts_with("Alpha")), "from the left {from_left}: {open:?}");
+        }
     }
 
     /// Formatting applied restarts the box's history: a Redo past the format can't bring back typing
