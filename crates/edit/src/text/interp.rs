@@ -137,7 +137,7 @@ pub(super) struct Paint {
 
 /// One point of a clipping path: the byte of the operator that added it (`m`, `l`, `c`, `v`, `y`, `re`
 /// as `r`), so a curve never equals line segments through the same points, and its page-space position.
-type Pt = (u8, f64, f64);
+pub(super) type Pt = (u8, f64, f64);
 
 /// The most points one clip shape keeps. Past this a path is left out and only the bounds keep
 /// telling clips apart, so a stream that builds huge paths cannot grow every run it shows.
@@ -721,6 +721,8 @@ pub(super) struct Carry {
     /// Whether the last run ended in a space read from a gap, with the next operator a `Tj` or
     /// `TJ` that may start with the space glyph that gap widened.
     pub(super) gap_space: bool,
+    /// The upright lines the page draws, such as the sides of a table's cells.
+    pub(super) rules: super::rules::Rules,
 }
 
 /// The most glyph text one page's extraction produces, in bytes. A ToUnicode destination is
@@ -763,6 +765,7 @@ impl Carry {
             containers: Rc::default(),
             at: Vec::new(),
             gap_space: false,
+            rules: super::rules::Rules::default(),
         }
     }
 }
@@ -1307,6 +1310,16 @@ pub(super) fn interpret(
                     let known = shape.paths.iter().any(|p| same_path(p, &new_path));
                     if !known && shape.paths.iter().map(|(_, pts)| pts.len()).sum::<usize>() + new_path.1.len() <= MAX_SHAPE_POINTS {
                         shape.paths.push(new_path);
+                    }
+                }
+                // A clip's points were taken above: what is clipped to isn't drawn as a line.
+                match op.op.as_slice() {
+                    b"f" | b"F" | b"f*" => carry.rules.filled(&path_pts),
+                    b"S" | b"s" => carry.rules.stroked(&path_pts),
+                    b"n" => {}
+                    _ => {
+                        carry.rules.filled(&path_pts);
+                        carry.rules.stroked(&path_pts);
                     }
                 }
                 path_box = None;

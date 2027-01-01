@@ -44,6 +44,7 @@ pub mod forms;
 mod interp;
 mod lines;
 mod rewrite;
+mod rules;
 
 #[cfg(test)]
 use blocks::wrap;
@@ -162,6 +163,9 @@ pub struct TextLine {
     /// Chinese/Japanese word split), from `/PCSoft`'s `/N`; 1 when the marker carried none
     /// (#2529). Meaningless otherwise.
     soft_gap: usize,
+    /// A vertical line is drawn between this text and the text before it: a table cell's side.
+    /// Rows don't join across it ([`rules::Rules`]).
+    after_rule: bool,
     /// The `/PCEdLine` marked-content sequence a replacement mixing fonts wrote the line in
     /// (see [`fallback::continues_font`]).
     edited: Option<usize>,

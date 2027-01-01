@@ -327,6 +327,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let scanned = !mixed
                 || (invisible(prev) == invisible(line) && (!invisible(line) || (gap < larger * 0.6 && !picture(prev, line) && !picture(line, prev))));
             scanned
+                && !line.after_rule
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
                 // The wider baseline tolerance joins unlike sizes at an adjoining edge (#3252).

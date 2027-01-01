@@ -506,6 +506,7 @@ fn text_lines_in(
     if let Some(blank_clips) = blank_clips {
         blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
     }
+    let rules = std::mem::take(&mut carry.rules).sorted();
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     for mut s in shown {
         // A single RTL glyph's ActualText (e.g. lam-alef) is an inline ligature, not a
@@ -519,10 +520,12 @@ fn text_lines_in(
         // A line belongs to one stream piece. Within it, PDF producers often put every word
         // in its own BT/ET: geometry and text state, not object boundaries, define a line.
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
+        let after_rule = lines.last().is_some_and(|l| rules.between(&l.rect, &s.rect));
         let joins = last.is_some_and(|(piece, pen)| {
             let bt = pen.bt;
             let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
             piece == si
+                && !after_rule
                 && lines.last().is_some_and(|l| {
                     l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
                 })
@@ -596,6 +599,7 @@ fn text_lines_in(
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
+                after_rule,
                 edited: s.edited,
                 ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
                 origin: Origin {
@@ -921,6 +925,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
+            after_rule: false,
             edited: s.edited,
             ops: std::iter::once(s.op).chain(s.extra_ops.iter().copied()).collect(),
             origin: Origin {
@@ -1141,6 +1146,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             layers: Vec::new(),
             text_left: *text_left,
             gap_space: false,
+            rules: super::rules::Rules::default(),
             containers,
             at,
         };

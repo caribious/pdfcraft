@@ -379,3 +379,38 @@ fn separates_a_heading_from_a_body_with_a_first_line_indent() {
 
     assert_eq!(blocks.first().map(|b| b.text.as_str()), Some("Public notice"));
 }
+
+/// Two cells of a table stood in one box when their words came close: an edit of the first moved
+/// the amount in the second. A line drawn between two words parts them, however a producer draws
+/// it: a stroke, a thin filled bar (Chrome, Word) or the side of a stroked box, before or after
+/// the text, in one text object or several.
+#[test]
+fn a_line_drawn_between_two_cells_parts_them() {
+    let cells = [
+        "BT /F1 10 Tf 72 700 Td (Lunch on board) Tj ET BT /F1 10 Tf 145 700 Td ($ 240,00) Tj ET",
+        "BT /F1 10 Tf 72 700 Td (Lunch on board) Tj 73 0 Td ($ 240,00) Tj ET",
+    ];
+    let texts = |content: &str| text::text_blocks(&multi_stream_page(&[content]), 0).unwrap().iter().map(|b| b.text.clone()).collect::<Vec<_>>();
+    for text in cells {
+        assert_eq!(texts(text), ["Lunch on board $ 240,00"], "no line: one row of words");
+        for line in [
+            "0.5 w 142 695 m 142 712 l S",
+            "141.5 695 1 17 re f",
+            "0.5 w 70 695 72 17 re S",
+            "141 695 m 141 712 l 142 712 l 142 695 l f",
+            "q 1 0 0 -1 0 800 cm 0.5 w 142 88 m 142 105 l S Q",
+        ] {
+            assert_eq!(texts(&format!("{line} {text}")), ["Lunch on board", "$ 240,00"], "{line}, before");
+            assert_eq!(texts(&format!("{text} {line}")), ["Lunch on board", "$ 240,00"], "{line}, after");
+        }
+        for line in [
+            "142 695 m 142 712 l n",       // painted by nothing
+            "0.5 w 72 698 m 185 698 l S",  // under the words
+            "0.5 w 142 640 m 142 690 l S", // below the row
+            "0.5 w 142 699 m 142 702 l S", // a tick, not a cell's side
+            "0.5 w 60 695 m 60 712 l S",   // left of both
+        ] {
+            assert_eq!(texts(&format!("{line} {text}")), ["Lunch on board $ 240,00"], "{line}");
+        }
+    }
+}

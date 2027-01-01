@@ -251,7 +251,7 @@ await step("a stamp of one's own", async () => {
   const f = await save(); check("a stamp of one's own", /stamp/i.test(comments(f)), comments(f).slice(0, 160));
 });
 await step("add text", async () => { await run("edit.text"); await input("ui.click", await place([300, 300])); await sleep(700); await input("ui.type", { text: "NIEUWE REGEL" }); await sleep(300); await input("ui.click", await place([150, 200])); await sleep(800); check("added text is in the page", /NIEUWE REGEL/.test(text(await save(), 1))); });
-await step("fill and sign: check mark", async () => { await run("sign.fill.check"); await input("ui.click", await place([300, 300])); await sleep(700); const f = await save(); check("a check mark is placed", readFileSync(f).length !== readFileSync(three).length && (await state()).documents[0] != null && (info(f).annotations > 0 || JSON.stringify(ask(f, "content_list", { page: 1 })).length > 30)); });
+await step("fill and sign: check mark", async () => { await run("sign.fill.check"); await input("ui.click", await place([300, 300])); await sleep(700); const f = await save(); check("a check mark is placed", readFileSync(f).length !== readFileSync(three).length && (await state()).documents[0] != null && info(f).annotations > info(three).annotations); });
 
 // ---- a paragraph of several lines ----
 // The lines of page 1: their text and where they start and end.
@@ -283,6 +283,29 @@ await step("flatten comments", async () => {
   const ok = (await widgets()).find((w) => w.role === "Button" && /^(Flatten|OK|Yes)/.test(w.label) && w.rect && w.rect[0] > 290); if (ok) { await input("ui.click", middle(ok.rect)); await sleep(600); }
   const f = await save(); check("flatten comments", /"count":0/.test(comments(f)), comments(f).slice(0, 80));
 });
+
+// ---- more page tools, colours, taking back ----
+await step("crop", async () => { await run("page.crop"); await drag([60, 740], [400, 560]); await sleep(500); await press("Button", "OK"); const p = info(await save()).first_page_pt; check("crop", p[0] < 400 && p[1] < 250, p.join(" × ")); });
+await step("scale", async () => { await run("page.scale"); await press("Button", "Scale"); const f = await save(), p = info(f).first_page_pt; check("scale to A4", Math.abs(p[0] - 595) < 1 && Math.abs(p[1] - 842) < 1 && text(f).includes("CONTOSO"), p.join(" × ")); });
+await step("duplicate a page", async () => { await run("page.duplicate"); const f = await save(); check("duplicate a page", info(f).pages === 4 && text(f, 2).includes("CONTOSO")); });
+await step("undo and redo", async () => {
+  await run("page.duplicate"); await run("edit.undo"); const back = (await state()).documents[0].pages; await run("edit.redo"); const again = (await state()).documents[0].pages;
+  check("undo and redo", back === 3 && again === 4, `${back}, ${again}`);
+});
+await step("export to text", async () => {
+  await run("export.text"); const t = readFileSync(await download(null, "the text", () => press("Button", "Export")), "utf8");
+  check("export to text", t.includes("CONTOSO") && t.split("47,916.30").length === 3, `${t.split("47,916.30").length - 1} times on two pages`);
+});
+await step("convert to grayscale", async () => { await run("prepress.convert_colors"); await press("RadioButton", "Grayscale"); await press("Button", "Convert"); await sleep(1200); const f = await save(); check("convert to grayscale", info(f).pages === 3 && text(f).includes("CONTOSO") && (await state()).documents[0] != null); });
+await step("sanitize", async () => { await run("redact.sanitize"); await press("Button", "Sanitize"); await sleep(1200); const f = await save(); check("sanitize", info(f).bookmarks === 0 && text(f).includes("CONTOSO")); });
+await step("a typed signature", async () => {
+  await run("sign.fill.signature"); await fill("TextInput", "Type text", "J. Proef"); await press("Button", "Apply"); await input("ui.click", await place([300, 300])); await sleep(900);
+  // Saving asks whether to lock it into the page.
+  const f = join(OUT, "getekend.pdf"); writeFileSync(f, readFileSync(await download(null, "the signed copy", async () => { await api("ui.command", { id: "file.save_as" }); await press("Button", "Lock and save"); })));
+  check("a typed signature", readFileSync(f).length > readFileSync(three).length + 500 && info(f).annotations === info(three).annotations, `${readFileSync(three).length} → ${readFileSync(f).length} bytes`);
+});
+await step("measure a distance", async () => { await run("measure.distance"); for (const p of [[100, 300], [300, 300]]) { await input("ui.click", await place(p)); await sleep(600); } await key("Enter"); await sleep(500); const t = comments(await save()); check("measure a distance", /2[.,]7\d* ?in|Distance/.test(t), t.slice(0, 200)); });
+await step("find", async () => { await run("edit.find"); await input("ui.type", { text: "CONTOSO" }); await sleep(300); await key("Enter"); await sleep(1000); await h.shot("zoeken"); const w = JSON.stringify((await widgets()).map((x) => x.label)); check("find", /\b[12] of 2\b/.test(w), w.match(/[^"]*(of|\/) ?\d+[^"]*/)?.[0] ?? "no count"); });
 
 // ---- the form ----
 await step("fill the form", async () => {
