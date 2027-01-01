@@ -5,7 +5,7 @@
 //! there in any form comes from a plain face of the same kind, with or without serifs, at the
 //! height of the document's own letters.
 
-use super::{Dict, Document, GlyphOutline, HashMap, HashSet, TextBlock, TextLine, needs_type3, source_family};
+use super::{Dict, Document, GlyphOutline, HashMap, HashSet, Metrics, TextBlock, TextLine, needs_type3, source_family};
 use pdfcraft_fonts::EmbeddedFace;
 use pdfcraft_fonts::program_glyph;
 
@@ -39,9 +39,19 @@ impl OwnLetters {
         let mut programs = vec![program(&font)?];
         // A browser writes one face as several fonts of the same name when its glyphs need more codes than one has.
         let subset = |name: &str| name.as_bytes().get(6) == Some(&b'+');
+        // Its regular and its bold have one name too, and differ in weight alone.
+        let style = |font: &Dict| {
+            let metrics = Metrics::from_dict(doc, font);
+            (metrics.bold, metrics.italic)
+        };
+        let own_style = style(&font);
         for (name, other) in fonts.iter().filter(|(name, _)| *name != line.font.as_bytes() && subset(&line.base_font)) {
             let Some(other) = doc.resolve(other).as_dict().cloned() else { continue };
-            if !name.starts_with(b"PC") && pdfcraft_fonts::pdf::base_font_name(doc, &other) == line.base_font && programs.len() < 8 {
+            if !name.starts_with(b"PC")
+                && pdfcraft_fonts::pdf::base_font_name(doc, &other) == line.base_font
+                && programs.len() < 8
+                && style(&other) == own_style
+            {
                 programs.extend(program(&other));
             }
         }

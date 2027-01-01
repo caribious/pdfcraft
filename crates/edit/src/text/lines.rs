@@ -534,8 +534,13 @@ fn text_lines_in(
     let columns = super::rules::column_starts(&shown);
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     let strikes = second_strikes(&shown);
-    let (own, again): (Vec<_>, Vec<_>) = shown.into_iter().enumerate().partition(|(at, _)| !strikes.contains(at));
+    let (own, mut again): (Vec<_>, Vec<_>) = shown.into_iter().enumerate().partition(|(at, _)| !strikes.contains_key(at));
+    // A strike goes with the others as often struck, in the order of the text they strike.
+    again.sort_by_key(|(at, _)| strikes.get(at).map(|strike| (strike.time, strike.of)));
     let firsts = own.len();
+    // The line each of the page's own runs is in, and the one struck last.
+    let mut line_of: HashMap<usize, usize> = HashMap::new();
+    let mut struck_last = None;
     for (number, (at, mut s)) in own.into_iter().chain(again).enumerate() {
         let struck = number >= firsts;
         if number == firsts {
@@ -554,10 +559,15 @@ fn text_lines_in(
         let si = ops.get(s.op).map_or(0, |op| pieces.pieces_of(op).0);
         let rule = lines.last().and_then(|l| rules.between(&l.rect, &s.rect));
         let after_rule = rule.is_some() || columns.contains(&at);
-        let joins = last.is_some_and(|(piece, pen)| {
-            let bt = pen.bt;
-            let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
-            piece == si
+        // A strike is a line with the others of the line it strikes, which was told apart already.
+        let strike = strikes.get(&at).map(|strike| (strike.time, line_of.get(&strike.of).copied()));
+        let joins = if struck {
+            struck_last == strike
+        } else {
+            last.is_some_and(|(piece, pen)| {
+                let bt = pen.bt;
+                let (near, gap) = pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 });
+                piece == si
                 && !after_rule
                 && lines.last().is_some_and(|l| {
                     l.scope == s.scope && l.paint == s.paint && l.containers == s.containers && l.logical_order == s.logical_order
@@ -576,7 +586,9 @@ fn text_lines_in(
                 // An OCR layer is one text object over the whole scan: its words continue a line
                 // only across a word space, not across a table cell or a tab stop.
                 && (s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
-        });
+            })
+        };
+        struck_last = strike;
         if joins && let Some(l) = lines.last_mut() {
             let gap = last.map_or(0.0, |(_, pen)| pen.continues(&s, 0.0).1);
             let spaced = gap - s.tracking > l.size * s.state.scale.abs() * 0.2 && !l.text.ends_with(' ') && !s.text.starts_with(' ');
@@ -651,6 +663,9 @@ fn text_lines_in(
                 },
             });
         }
+        if !struck {
+            line_of.insert(at, lines.len());
+        }
         last = Some((si, Pen::after(&s)));
     }
     read_visual_indic_fonts(&mut lines);
@@ -668,11 +683,18 @@ fn text_lines_in(
     Ok(lines)
 }
 
+/// A run that only strikes an earlier one again.
+struct Strike {
+    /// The run it strikes, and which strike of it this is, counted from one.
+    of: usize,
+    time: usize,
+}
+
 /// Which of `shown` are an earlier one struck again a hair beside it in the same ink, which makes it
 /// look bold.
-fn second_strikes(shown: &[Shown]) -> std::collections::HashSet<usize> {
-    let mut first: HashMap<&str, Vec<&Shown>> = HashMap::new();
-    let mut again = std::collections::HashSet::new();
+fn second_strikes(shown: &[Shown]) -> HashMap<usize, Strike> {
+    let mut first: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
+    let mut again = HashMap::new();
     let visible = |(_, s): &(usize, &Shown)| s.state.render_mode == 0 && !s.text.trim().is_empty();
     for (i, s) in shown.iter().enumerate().filter(visible) {
         let em = s.size * s.em;
@@ -687,10 +709,11 @@ fn second_strikes(shown: &[Shown]) -> std::collections::HashSet<usize> {
         };
         let same = first.entry(s.text.trim()).or_default();
         // A page that shows one text over and over stays bounded.
-        if same.iter().rev().take(64).any(|t| of(t)) {
-            again.insert(i);
+        if let Some((at, times)) = same.iter_mut().rev().take(64).find(|(at, _)| shown.get(*at).is_some_and(of)) {
+            *times += 1;
+            again.insert(i, Strike { of: *at, time: *times });
         } else {
-            same.push(s);
+            same.push((i, 0));
         }
     }
     again

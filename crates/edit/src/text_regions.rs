@@ -8,6 +8,8 @@ use super::{
     type3_faces, type3_glyph, union, word_lines, write_type3_glyphs,
 };
 
+#[path = "text_regions/gaps.rs"]
+mod gaps;
 #[path = "text_regions/grouping.rs"]
 mod grouping;
 #[path = "text_regions/ocr_words.rs"]
@@ -15,6 +17,7 @@ mod ocr_words;
 #[path = "text_regions/styled.rs"]
 mod styled;
 
+pub(super) use gaps::has_hanging_marker;
 pub(super) use grouping::{alignment_frame, group_blocks, group_reading_blocks, is_centred, opens_with_marker};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use styled::{existing_gap, page_bitmap_faces, rewrite_styled_block, row_sources, source_row_step};

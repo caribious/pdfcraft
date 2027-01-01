@@ -316,30 +316,37 @@ fn strike_shift(line: &TextLine, target: &TextLine) -> Option<f64> {
     (beside && same && level && line.origin.state.render_mode != 3 && drawn_again(line, target)).then_some(shift)
 }
 
-/// How far beside it every one of `members` is struck again, in points; `None` when one isn't, or
-/// the weight is chosen.
-pub(crate) fn struck_beside(lines: &[TextLine], members: &[&TextLine], style: &BlockStyle) -> Option<f64> {
-    let mut shifts = members
-        .iter()
-        .filter(|member| !member.text.trim().is_empty())
-        .map(|member| lines.iter().filter(|line| line.struck_again && line.ops != member.ops).find_map(|line| strike_shift(line, member)));
-    let shift = shifts.next()??;
-    (style.bold.is_none() && shifts.all(|other| other.is_some())).then_some(shift)
+/// How far beside it every one of `members` is struck again, in points, once for each strike; none
+/// when one isn't, or the weight is chosen.
+pub(crate) fn struck_beside(lines: &[TextLine], members: &[&TextLine], style: &BlockStyle) -> Vec<f64> {
+    let strikes = |member: &&&TextLine| {
+        let mut shifts: Vec<f64> =
+            lines.iter().filter(|line| line.struck_again && line.ops != member.ops).filter_map(|line| strike_shift(line, member)).collect();
+        shifts.sort_by(f64::total_cmp);
+        // Two at one spot look like one.
+        shifts.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+        shifts
+    };
+    let mut members = members.iter().filter(|member| !member.text.trim().is_empty());
+    let shifts = members.next().as_ref().map(strikes).unwrap_or_default();
+    if style.bold.is_some() || members.any(|member| strikes(&member).is_empty()) { Vec::new() } else { shifts }
 }
 
-/// `ops`, which draw text in the space whose CTM is `ctm`, and the same again `shift` points to the right.
-pub(crate) fn struck_again(ops: &mut Vec<Op>, shift: f64, ctm: [f64; 6]) {
+/// `ops`, which draw text in the space whose CTM is `ctm`, and the same again each of `shifts` points to the right.
+pub(crate) fn struck_again(ops: &mut Vec<Op>, shifts: &[f64], ctm: [f64; 6]) {
     let Some([a, b, ..]) = Matrix([ctm[0], ctm[1], ctm[2], ctm[3], 0.0, 0.0]).invert().map(|m| m.0) else { return };
     let n = pdfcraft_content::num;
-    let (x, y) = (a * shift, b * shift);
-    if !(x.is_finite() && y.is_finite()) {
-        return;
+    let once = ops.clone();
+    for shift in shifts {
+        let (x, y) = (a * shift, b * shift);
+        if !(x.is_finite() && y.is_finite()) {
+            continue;
+        }
+        ops.push(Op::new("q", vec![]));
+        ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x), n(y)]));
+        ops.extend(once.iter().cloned());
+        ops.push(Op::new("Q", vec![]));
     }
-    let again = ops.clone();
-    ops.push(Op::new("q", vec![]));
-    ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x), n(y)]));
-    ops.extend(again);
-    ops.push(Op::new("Q", vec![]));
 }
 
 /// Where in the content `line` is drawn: a later operator paints over an earlier one.
@@ -448,7 +455,11 @@ fn choose_rewrite_path(
             || !pdfcraft_fonts::embedding::matching_faces(&block.base_font).is_empty()
     });
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
-        || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color);
+        || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color)
+        // The single-style path sets every row in the first one's horizontal scale.
+        // Nor does it keep the room after a list's number.
+        || members.iter().any(|line| super::regions::has_hanging_marker(line))
+        || members.iter().any(|line| (line.origin.state.scale - first.origin.state.scale).abs() > 1e-6);
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
@@ -1611,9 +1622,7 @@ fn lay_out_block(
         underline: style.underline == Some(true),
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
-    if let Some(shift) = struck_beside(&lines, &lines_of(&b, &lines), style) {
-        struck_again(&mut block_ops, shift, emit.ctm);
-    }
+    struck_again(&mut block_ops, &struck_beside(&lines, &lines_of(&b, &lines), style), emit.ctm);
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

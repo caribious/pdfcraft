@@ -4743,16 +4743,25 @@ fn a_space_joined_between_subsets_is_measured_in_the_face() {
 }
 
 /// The run-by-run measure reads every run's font, also one past the first 256 resources that are
-/// read for the paragraph up front: kerning the row is drawn with (here 10 pt after `ab `) is kept
-/// the same way wherever the second subset is listed (the edited row is 55 pt where its text
-/// measures 45 pt: `122.2222 Tz`).
+/// read for the paragraph up front: the room the row is drawn with (here 10 pt more after `ab `) is
+/// kept the same way wherever the second subset is listed. It stays room: the letters, which took
+/// it up before (`122.2222 Tz`), keep their own width.
 #[test]
 fn a_subset_past_the_first_256_fonts_is_measured_too() {
     let content = "BT /F1 20 Tf 72 700 Td [(ab ) -500] TJ /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td [(ba ) -500] TJ /F2 20 Tf (dc) Tj ET";
-    let (near, _) = rewritten_scales(two_type3_subsets(content, 0));
-    assert_eq!(near, ["122.2222 Tz", "122.2222 Tz", "100 Tz"], "the kerning is calibrated");
-    let (far, content) = rewritten_scales(two_type3_subsets(content, 300));
-    assert_eq!(far, near, "{content}");
+    let at = |doc: &Document| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        lines.iter().filter(|l| l.origin_baseline() > 690.0).flat_map(|l| &l.ink).map(|ink| ink[0].round()).collect::<Vec<_>>()
+    };
+    for fillers in [0, 300] {
+        let mut doc = two_type3_subsets(content, fillers);
+        let drawn = at(&doc);
+        let (scales, content) = rewritten_scales(two_type3_subsets(content, fillers));
+        assert_eq!(scales, ["100 Tz"; 3], "{fillers}: {content}");
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("ab", "ba", 1);
+        text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        assert_eq!(at(&doc), drawn, "{fillers}: {content}");
+    }
 }
 
 /// A row restyled into another face (here bold for the whole paragraph) keeps the runs it was read
@@ -11852,7 +11861,7 @@ fn rich_region_edits_preserve_styles_positions_and_delete_all_runs_after_reopen(
     let lines = text::text_lines(&reopened, 0).unwrap();
     for word in ["About", "bold", "Italic footer"] {
         let source = before.iter().find(|l| l.text == word).unwrap();
-        let after = lines.iter().find(|l| l.text == word).unwrap();
+        let after = lines.iter().find(|l| l.text.trim() == word).unwrap();
         assert_eq!(
             (after.base_font.as_str(), after.size, after.color, after.bold, after.italic),
             (source.base_font.as_str(), source.size, source.color, source.bold, source.italic)

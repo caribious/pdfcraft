@@ -137,7 +137,10 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
     let lefts: Vec<_> = block.rows.iter().filter_map(|r| row_rect(r, lines).map(|r| r[0])).collect();
     if block.rows.len() > 1 {
         let left_span = lefts.iter().copied().fold(f64::NEG_INFINITY, f64::max) - lefts.iter().copied().fold(f64::INFINITY, f64::min);
-        return left_span > size * 0.5
+        // A list item's rows can share a centre by their lengths alone.
+        let listed = block.lines.first().and_then(|i| lines.get(*i)).is_some_and(|line| opens_with_marker(line.text.trim_start()));
+        return !listed
+            && left_span > size * 0.5
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
     lefts.first().is_some_and(|left| {
@@ -325,6 +328,18 @@ fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, 
 /// and a half. Rows further apart are labels or cells of their own, and one click takes one.
 const REPEATED_LEADING: f64 = crate::text::WIDEST_LEADING;
 
+/// How far apart the horizontal scales of a paragraph's rows can be, as a part of them.
+const SAME_SCALE: f64 = 0.06;
+
+/// Whether two rows are drawn in one horizontal scale. A row's longest run tells: the bullet or the
+/// space before it can be fitted to its place.
+fn same_scale(above: &[usize], row: &[usize], lines: &[TextLine]) -> bool {
+    let scale = |row: &[usize]| {
+        row.iter().filter_map(|i| lines.get(*i)).max_by_key(|line| line.text.trim().chars().count()).map(|line| line.origin.state.scale)
+    };
+    scale(above).zip(scale(row)).is_some_and(|(a, b)| (a - b).abs() <= a.abs() * SAME_SCALE)
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -474,8 +489,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
-                // The rewrite sets every row in the first one's horizontal scale.
-                && (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6
+                // A row an edit fitted to its old width is a little wider or narrower than the rest.
+                && same_scale(prev_row, row, lines)
                 && aligned
                 && super::super::row_style::compatible(prev_row, row, lines)
                 && gap > first.size.min(prev.size) * 0.8

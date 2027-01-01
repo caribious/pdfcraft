@@ -673,6 +673,120 @@ fn text_struck_twice_is_one_box_and_stays_bold() {
     assert!(text::text_lines(&doc, 0).unwrap().iter().filter(|l| l.text != "Plain").all(|l| l.origin_baseline() < 651.0));
 }
 
+/// A mail printed on a Mac strikes each run four times, so the last strike of one run is drawn
+/// right before those of the next.
+#[test]
+fn every_strike_of_a_text_goes_with_it() {
+    let four = |text: &str, x: f64| [0.0, 0.17, 0.17, 0.34].map(|by| format!("BT /F1 12 Tf {} 700 Td ({text}) Tj ET ", x + by)).concat();
+    let mut doc = multi_stream_page(&[&format!("{}{}", four("Monday", 72.0), four("noon", 118.0))]);
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1);
+    text::rewrite_block(&mut doc, 0, 0, Some("Monday night"), &text::BlockStyle::default()).unwrap();
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert!(lines.iter().all(|l| l.text.trim() == "Monday night"), "{lines:?}");
+    let at: Vec<f64> = lines.iter().map(|l| ((l.rect[0] - 72.0) * 100.0).round() / 100.0).collect();
+    assert_eq!(at, [0.0, 0.17, 0.34]);
+}
+
+/// A browser names its regular and its bold the same (`Inter-Regular`), and only the weight in the
+/// descriptor tells them apart: a letter the regular lacks is not taken from the bold.
+#[test]
+fn a_letter_is_not_taken_from_a_bolder_font_of_the_same_name() {
+    let (ab, cd): (&[_], &[_]) = (&[(32, "space", 250), (97, "a", 500), (98, "b", 500)], &[(99, "c", 500), (100, "d", 500)]);
+    let content = "BT /F1 20 Tf 72 700 Td (ab ) Tj /F3 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td (ba ) Tj /F3 20 Tf (dc) Tj ET";
+    for (weight, second) in [(700, false), (400, true)] {
+        let mut doc = type3_subsets(content, 0, &[ab, cd, cd]);
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |font| {
+            let mut descriptor = Dict::new();
+            descriptor.set(b"FontName".to_vec(), Object::name("AAAAAA+Inter"));
+            descriptor.set(b"Flags".to_vec(), Object::Int(32));
+            descriptor.set(b"FontWeight".to_vec(), Object::Int(weight));
+            font.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        })
+        .unwrap();
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("ab", "ba", 1);
+        text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        let drawn = page_content(&doc);
+        assert!(drawn.contains("/F2") == second && drawn.contains("(cd) Tj"), "{weight}: {drawn}");
+    }
+}
+
+/// A list's text stands apart from its number by a move, not by spaces. An edit wrote one space
+/// there, and the text slid up to the number.
+#[test]
+fn the_text_of_a_list_item_stays_where_it_is_after_its_number() {
+    let item = "BT /F1 12 Tf 72 700 Td (1.) Tj 24 0 Td (Bring a towel with you) Tj 0 -14 Td (and a bottle of water) Tj ET";
+    for content in [item, "BT /F1 12 Tf 72 700 Td (1.) Tj 24 0 Td (Bring a towel with you) Tj ET"] {
+        let mut doc = multi_stream_page(&[content]);
+        for (from, to) in [("towel", "jacket"), ("jacket", "hat"), ("1.", "2.")] {
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{blocks:?}");
+            text::replace_block(&mut doc, 0, 0, &blocks[0].editor_text.replacen(from, to, 1)).unwrap();
+            let line = &text::text_lines(&doc, 0).unwrap()[0];
+            assert!(line.text.contains(to) && (line.ink[1][0] - 96.0).abs() < 0.1, "{from}: {line:?}");
+        }
+    }
+}
+
+/// Justified text is drawn with wider spaces; an edit wrote its letters wider instead.
+#[test]
+fn the_letters_of_justified_text_keep_their_width() {
+    let content = "BT /F1 12 Tf 72 700 Td [(We) -900 (sail) -900 (out) -900 (at) -900 (nine)] TJ 0 -14 Td (and we are back at noon) Tj ET";
+    let mut doc = multi_stream_page(&[content]);
+    let width = |doc: &Document| text::text_lines(doc, 0).unwrap()[0].ink.iter().map(|ink| ink[2] - ink[0]).collect::<Vec<_>>();
+    let (drawn, end) = (width(&doc), text::text_lines(&doc, 0).unwrap()[0].rect[2]);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("nine", "nein", 1);
+    text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+    assert!(width(&doc).iter().zip(&drawn).all(|(a, b)| (a - b).abs() < 0.1), "{:?} {drawn:?}", width(&doc));
+    assert!((text::text_lines(&doc, 0).unwrap()[0].rect[2] - end).abs() < 0.1);
+}
+
+/// A tagged file marks each row by itself. An edit of one row parted it from the others, so the
+/// next click took a part of the paragraph.
+#[test]
+fn a_tagged_paragraph_stays_one_box_when_a_row_of_it_is_edited() {
+    let row = |n: u32, y: u32, text: &str| format!("/Span <</MCID {n}>> BDC BT /F1 12 Tf 72 {y} Td [({text}) 12] TJ ET EMC ");
+    let content = [row(0, 700, "We sail out at nine"), row(1, 686, "and come back at noon"), row(2, 672, "or a bit later")].concat();
+    for (from, to) in [("nine", "ten"), ("noon", "one"), ("later", "early")] {
+        let mut doc = multi_stream_page(&[&content]);
+        for (from, to) in [(from, to), ("sail", "swim")] {
+            let blocks = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(blocks.len(), 1, "{from}: {blocks:?}");
+            text::replace_block(&mut doc, 0, 0, &blocks[0].editor_text.replacen(from, to, 1)).unwrap();
+        }
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!((blocks.len(), blocks[0].rows.len()), (1, 3), "{from}: {blocks:?}");
+    }
+}
+
+/// A paragraph that opens halfway a text object: its rewritten row is drawn before that object, and
+/// the marker that should hold the rows together opened after it.
+#[test]
+fn a_paragraph_that_starts_halfway_a_text_object_stays_one_box() {
+    let content = "BT /F1 16 Tf 1 0 0 1 72 740 Tm (Heading) Tj ET BT 1 0 0 1 72 700 Tm /F1 12 Tf (We sail out at nine) Tj 1 0 0 1 72 686 Tm (and come back at noon) Tj 1 0 0 1 72 640 Tm (Something else) Tj ET";
+    for (from, to) in [("nine", "ten"), ("noon", "one")] {
+        let mut doc = multi_stream_page(&[content]);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let index = blocks.iter().position(|b| b.text.starts_with("We")).unwrap();
+        text::replace_block(&mut doc, 0, index, &blocks[index].editor_text.replacen(from, to, 1)).unwrap();
+        let after = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(after.len(), blocks.len(), "{from}: {after:?}");
+    }
+}
+
+/// The bullet of a list item can be drawn in a scale of its own; the text's is what counts.
+#[test]
+fn a_bullet_fitted_to_its_place_stays_with_the_rows_under_it() {
+    let rows = |scale: u32| {
+        format!(
+            "BT /F1 12 Tf {scale} Tz 72 700 Td (- ) Tj ET 0.2 g BT /F1 12 Tf 100 Tz 90 700 Td (Bring a towel with you) Tj 0 -14 Td (and a bottle of water) Tj ET"
+        )
+    };
+    for scale in [100, 88] {
+        let blocks = text::text_blocks(&multi_stream_page(&[&rows(scale)]), 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{scale}: {blocks:?}");
+    }
+}
+
 /// A word more made a paragraph a row longer, written over the one under it.
 #[test]
 fn a_paragraph_that_grows_stays_off_the_text_under_it() {
