@@ -266,6 +266,16 @@ fn same_style(a: &TextLine, b: &TextLine) -> bool {
         && (a.size - b.size).abs() < 0.01
 }
 
+/// Whether `next` goes on where `line` ends, in letters set a hair closer or wider: a producer that
+/// gives each stretch of a line its own spacing starts a text object there, in the middle of a word.
+fn respaced(line: &TextLine, next: &TextLine) -> bool {
+    let (a, b) = (&line.origin.state, &next.origin.state);
+    let em = a.font.as_ref().map_or(0.0, |font| font.1.abs());
+    let apart = (a.char_spacing - b.char_spacing).abs();
+    let (rise, gap) = (line.frame_origin().1 - next.frame_origin().1, next.frame_rect()[0] - line.frame_rect()[2]);
+    apart > em * 1e-5 && apart < em * 0.02 && rise.abs() < line.size * 0.005 && gap.abs() < line.size * 0.02
+}
+
 /// Does a row open with a list marker? A bullet or a dash, or an ordered marker — digits (or a
 /// single letter) followed by `.` or `)` and then a space or the row's end, so prose such as
 /// `1.5` or `Dr. Smith` is left alone.
@@ -375,6 +385,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (prev.origin.bt_op == line.origin.bt_op
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
+                    || respaced(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace))
         });

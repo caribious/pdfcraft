@@ -4,16 +4,51 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CaribiPDF</title>
+    <!-- Until the app runs: what is going on, and a way out when its download breaks off. It stands
+         before the app's own script, so that it also catches that one failing to load. -->
+    <script>
+      (() => {
+        const say = (text, failed) => {
+          const box = document.getElementById("loading");
+          if (!box) return;
+          box.querySelector("p").textContent = text;
+          box.querySelector("button").hidden = !failed;
+        };
+        let over = false;
+        const slow = setTimeout(() => say("Still loading. The first time takes longer on a slow connection."), 10000);
+        const failed = (event) => {
+          // A preload that fails is fetched again by the script that needs it.
+          if (over || event.target?.localName === "link") return;
+          over = true;
+          clearTimeout(slow);
+          const show = () => say("CaribiPDF could not be loaded. Check your internet connection.", true);
+          if (document.getElementById("loading")) show();
+          else addEventListener("DOMContentLoaded", show);
+        };
+        addEventListener("error", failed, true);
+        addEventListener("unhandledrejection", failed);
+        addEventListener("TrunkApplicationStarted", () => {
+          over = true;
+          clearTimeout(slow);
+          document.getElementById("loading")?.remove();
+        });
+      })();
+    </script>
     <link data-trunk rel="rust" data-wasm-opt="z" />
     <!-- Recognises text off the page's thread (crates/ui-egui/src/workflows/ocr_web.rs). -->
     <link data-trunk rel="rust" href="../pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" data-wasm-opt="3" />
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #f1f1f3; }
       canvas { width: 100%; height: 100%; display: block; outline: none; }
-      @media (prefers-color-scheme: dark) { html, body { background: #19191c; } }
+      #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; color: #3c3c43; font: 16px/1.5 system-ui, sans-serif; text-align: center; }
+      #loading p { margin: 0; }
+      #loading button { padding: 10px 20px; border: 1px solid currentColor; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+      #loading button[hidden] { display: none; }
+      @media (prefers-color-scheme: dark) { html, body { background: #19191c; } #loading { color: #d8d8dc; } }
     </style>
   </head>
   <body>
     <canvas id="pdfcraft"></canvas>
+    <div id="loading"><p role="status">Loading CaribiPDF…</p><button type="button" hidden onclick="location.reload()">Try again</button></div>
   </body>
 </html>

@@ -182,7 +182,7 @@ export async function start(fixture) {
     proof(dist, failed === 0 && results.length > 0);
     process.exit(failed ? 1 : 0);
   };
-  return { s, c, js, api, input, state, until, shot, step, ready, open, download, finish, base, errors, logs };
+  return { s, c, js, api, input, state, until, shot, step, ready, open, download, finish, base, address: `${base}${APP}?control`, errors, logs };
 }
 
 /// An extension or component Chrome fetched for itself: it lands in the same folder.

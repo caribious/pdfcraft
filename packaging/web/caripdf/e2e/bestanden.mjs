@@ -40,6 +40,33 @@ const fill = async (label, text) => {
 };
 const saved = async (name) => { const f = join(OUT, name); writeFileSync(f, readFileSync(await download("file.save_as"))); return f; };
 
+// The app is a download of tens of megabytes: the page says that it is coming, and what to do when it
+// breaks off. Until 02-01-2027 both were an empty grey page.
+await step("the app's download breaks off", async () => {
+  const page = () => js(`const box = document.getElementById("loading"); return box && { text: box.querySelector("p").textContent, again: !box.querySelector("button").hidden };`);
+  let broken = false; const waiting = new Set();
+  c.on((m) => {
+    if (m.method !== "Fetch.requestPaused") return;
+    if (broken) s("Fetch.failRequest", { requestId: m.params.requestId, errorReason: "ConnectionReset" }).catch(() => {});
+    else waiting.add(m.params.requestId);
+  });
+  await s("Fetch.enable", { patterns: [{ urlPattern: "*_bg.wasm" }] });
+  s("Page.navigate", { url: h.address }).catch(() => {});
+  await until("the app's download", async () => waiting.size > 0);
+  const coming = await until("the loading message", page);
+  check("the page says that the app is loading", /^Loading/.test(coming.text) && !coming.again, coming.text);
+  broken = true;
+  for (const requestId of waiting) await s("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" }).catch(() => {});
+  const off = await until("the message about the failure", async () => { const now = await page(); return now?.again && now; });
+  check("a download that breaks off is told, with a way to try again", /could not be loaded/.test(off.text), off.text);
+  await s("Fetch.disable");
+  // What the console says about the break is meant here.
+  h.errors.length = 0;
+  await js(`document.querySelector("#loading button").click();`);
+  await h.ready();
+  check("trying again starts the app", await page() === null);
+  await sleep(1500);
+});
 await step("open", async () => { await open(); await sleep(1000); });
 
 for (const [cmd, what, holds] of [

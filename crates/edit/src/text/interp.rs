@@ -711,6 +711,8 @@ pub(super) struct Carry {
     /// errata, issue 368), as the renderer does.
     pub(super) stack: Vec<(Ts, Matrix, Matrix)>,
     pub(super) marked: Vec<Option<usize>>,
+    /// The marked sequences that are parts of one paragraph.
+    pub(super) paragraphs: super::marks::Paragraphs,
     /// For each open marked-content sequence, its optional content group when it is `/OC`.
     pub(super) layers: Vec<Option<Vec<u8>>>,
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
@@ -760,6 +762,7 @@ impl Carry {
             ts,
             stack: Vec::new(),
             marked: Vec::new(),
+            paragraphs: Rc::default(),
             layers: Vec::new(),
             text_left: MAX_PAGE_TEXT,
             containers: Rc::default(),
@@ -819,14 +822,17 @@ struct MarkedContent {
     // Where each `/ActualText` span starts in the shown runs and the operators, its text, and
     // whether an edit marked its font as drawn in visual order.
     actual_text: Vec<Option<(usize, usize, String, bool)>>,
+    paragraphs: super::marks::Paragraphs,
 }
 
 impl MarkedContent {
     fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
-        let region = matches!(op.name(0), Some(b"P" | b"H" | b"H1" | b"H2" | b"H3" | b"H4" | b"H5" | b"H6" | b"LI" | b"TD" | b"TH"));
-        self.regions.push(if region { Some(index) } else { self.regions.last().copied().flatten() });
+        let outer = self.regions.last().copied().flatten();
+        let parts = super::marks::region(&self.paragraphs, op).filter(|_| outer.is_none());
+        let region = op.name(0).is_some_and(super::marks::is_region).then_some(index);
+        self.regions.push(parts.or(region).or(outer));
         // A layer named in the resources is told apart by its name, an inline one by where it opens.
         let layer = op.is("BDC") && op.name(0) == Some(b"OC".as_slice());
         self.layers
@@ -1190,8 +1196,12 @@ pub(super) fn interpret(
     let mut path_box: Option<[f64; 4]> = None;
     let mut path_pts: Vec<Pt> = Vec::new();
     let mut shape_pending: Option<bool> = None;
-    let mut marked =
-        MarkedContent { regions: std::mem::take(&mut carry.marked), layers: std::mem::take(&mut carry.layers), ..MarkedContent::default() };
+    let mut marked = MarkedContent {
+        regions: std::mem::take(&mut carry.marked),
+        layers: std::mem::take(&mut carry.layers),
+        paragraphs: Rc::clone(&carry.paragraphs),
+        ..MarkedContent::default()
+    };
     // A rewrite names a wrap (`/PCSoft`) or a break it kept (`/PCHard`) in an empty marker
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;

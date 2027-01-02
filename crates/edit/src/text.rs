@@ -43,7 +43,9 @@ mod editor;
 mod fallback;
 pub mod forms;
 mod interp;
+mod jumps;
 mod lines;
+mod marks;
 mod own_letters;
 mod rewrite;
 mod rules;
@@ -70,6 +72,7 @@ pub(crate) use fallback::{glyph_path, type3_font_dict, unique_font_name};
 #[cfg(test)]
 pub(crate) use interp::METRICS_BUILT;
 use interp::{Origin, Paint, union};
+pub(crate) use jumps::apart;
 #[cfg(test)]
 pub(crate) use lines::dropped_advances_within;
 pub(crate) use lines::{

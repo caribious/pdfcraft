@@ -341,7 +341,7 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
                 return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
             }
         }
-        streams.push(ContentStream { entry: object, data: bytes, read: crate::text::Read::Whole });
+        streams.push(ContentStream { entry: object, data: crate::text::apart(bytes), read: crate::text::Read::Whole });
     }
     Ok(streams)
 }

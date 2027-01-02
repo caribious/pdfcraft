@@ -910,7 +910,7 @@ fn a_lone_gap_wider_than_any_space_stays() {
 fn words_typed_after_a_lone_gap_have_plain_spaces() {
     for (content, from, to) in [
         ("BT /F1 12 Tf 72 700 Td (c.) Tj 16 0 Td (Colours:) Tj ET", "Colours:", "Colours and more"),
-        ("BT /F1 12 Tf 72 700 Td [(o) -4000 ( o)] TJ ET", "o", "o and more"),
+        ("BT /F1 12 Tf 72 700 Td [(o) -900 ( o)] TJ ET", "o", "o and more"),
     ] {
         let mut doc = multi_stream_page(&[content]);
         let text = text::text_blocks(&doc, 0).unwrap().remove(0).editor_text;
@@ -1009,4 +1009,168 @@ fn rows_far_apart_stay_boxes_of_their_own() {
     assert_eq!(boxes(33.0), 4);
     // Double spacing is still one paragraph.
     assert_eq!(boxes(29.0), 1);
+}
+
+/// macOS starts a text object where the letters' spacing changes by a hair: a word with a hyphen was
+/// three boxes.
+#[test]
+fn a_word_drawn_in_parts_with_a_hair_of_spacing_between_them_is_one_box() {
+    let object = |x: f64, spacing: f64, text: &str| format!("BT {spacing} Tc 12 0 0 12 {x} 700 Tm /F1 1 Tf ({text}) Tj ET ");
+    let end = |content: &str| text::text_lines(&multi_stream_page(&[content]), 0).unwrap().iter().map(|line| line.rect[2]).fold(0.0, f64::max);
+    let drawn = |spacings: [f64; 3]| {
+        let mut content = object(72.0, spacings[0], "We keep twenty");
+        for (spacing, text) in spacings.into_iter().skip(1).zip(["-", "five percent of it"]) {
+            content.push_str(&object(end(&content), spacing, text));
+        }
+        multi_stream_page(&[&content])
+    };
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|block| block.text).collect::<Vec<_>>();
+    let mut doc = drawn([-0.0024, 0.0, -0.0031]);
+    assert_eq!(texts(&doc), ["We keep twenty-five percent of it"]);
+    text::rewrite_block(&mut doc, 0, 0, Some("We keep thirty-five percent of it"), &text::BlockStyle::default()).unwrap();
+    assert_eq!(texts(&doc), ["We keep thirty-five percent of it"]);
+    assert_eq!(texts(&drawn([0.0, 0.1, 0.0])).len(), 3, "a label spaced out on purpose");
+}
+
+/// Word marks a link by itself, and the text before and after it: a sentence with an address in it
+/// was three boxes. The structure tree says the three are one paragraph. Another paragraph right
+/// under it stays one of its own.
+#[test]
+fn a_link_in_a_tagged_sentence_stays_in_its_paragraph() {
+    let content = "/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (If I object, I will write to ) Tj ET EMC \
+        /Span <</MCID 1>> BDC BT /F1 12 Tf 72 686 Td (mail@example.com) Tj ET EMC \
+        /P <</MCID 2>> BDC BT /F1 12 Tf 172 686 Td ( with my name in it.) Tj ET EMC \
+        /P <</MCID 3>> BDC BT /F1 12 Tf 72 672 Td (The next paragraph.) Tj ET EMC";
+    let tagged = |tree: bool| {
+        let mut doc = multi_stream_page(&[content]);
+        let mut element = |role: &str, parent: Option<pdfcraft_cos::ObjRef>| {
+            let mut dict = Dict::new();
+            dict.set(b"S".to_vec(), Object::name(role));
+            if let Some(parent) = parent {
+                dict.set(b"P".to_vec(), Object::Ref(parent));
+            }
+            doc.add(Object::Dict(dict))
+        };
+        let paragraph = element("Body", None);
+        let link = element("Link", Some(paragraph));
+        let next = element("Body", None);
+        let (mut root, mut parents, mut roles) = (Dict::new(), Dict::new(), Dict::new());
+        let of = [paragraph, link, paragraph, next].map(Object::Ref).to_vec();
+        parents.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Array(of)]));
+        roles.set(b"Body".to_vec(), Object::name("P"));
+        root.set(b"ParentTree".to_vec(), Object::Dict(parents));
+        root.set(b"RoleMap".to_vec(), Object::Dict(roles));
+        if tree {
+            let root = doc.add(Object::Dict(root));
+            let catalog = doc.root().unwrap();
+            doc.update_dict(catalog, |catalog| catalog.set(b"StructTreeRoot".to_vec(), Object::Ref(root))).unwrap();
+            let page = pdfcraft_model::pages(&doc)[0].obj;
+            doc.update_dict(page, |page| page.set(b"StructParents".to_vec(), Object::Int(0))).unwrap();
+        }
+        doc
+    };
+    let texts = |doc: &Document| text::text_blocks(doc, 0).unwrap().into_iter().map(|block| block.text).collect::<Vec<_>>();
+    assert_eq!(texts(&tagged(false)).len(), 4, "nothing tells they are one");
+    let sentence = "If I object, I will write to mail@example.com with my name in it.";
+    for (from, to) in [("object", "agree"), ("mail@example.com", "post@example.com"), ("my name", "your name")] {
+        let mut doc = tagged(true);
+        assert_eq!(texts(&doc), [sentence, "The next paragraph."]);
+        for (from, to) in [(from, to), ("will", "shall")] {
+            let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen(from, to, 1);
+            text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        }
+        let mut after = texts(&doc);
+        after.sort();
+        assert_eq!(after, [sentence.replacen(from, to, 1).replacen("will", "shall", 1), "The next paragraph.".to_owned()], "{from}");
+    }
+}
+
+/// A row of a table drawn in one go, with jumps from column to column, was one box: an edit of one
+/// cell was an edit of them all. What the page shows stays where it was.
+#[test]
+fn the_columns_of_a_row_drawn_in_one_go_are_boxes_of_their_own() {
+    let rows = [("Invoice Number", "AB1234", "77,77"), ("Invoice Date", "1 May", "33,33"), ("Period", "August", "222,22")];
+    let start = multi_stream_page(&[
+        "BT /F1 10 Tf 72 700 Td (Invoice Number) Tj 0 -14 Td (Invoice Date) Tj 0 -14 Td (Period) Tj 0 -14 Td (AB1234) Tj 0 -14 Td (1 May) Tj 0 -14 Td (August) Tj ET",
+    ]);
+    let widths: Vec<f64> = text::text_lines(&start, 0).unwrap().iter().map(|line| line.rect[2] - line.rect[0]).collect();
+    let mut content = "BT /F1 10 Tf 72 700 Td ".to_owned();
+    for (i, (label, value, amount)) in rows.iter().enumerate() {
+        // The second column starts 120 points after the first, the third 90 after that.
+        let jump = |column: f64, i: usize| (widths[i] - column) * 100.0;
+        content.push_str(&format!("[({label}) {} ({value}) {} ({amount})] TJ 0 -14 Td ", jump(120.0, i), jump(90.0, i + 3)));
+    }
+    let mut doc = multi_stream_page(&[&(content + "ET")]);
+    let place = |doc: &Document, text: &str| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        lines.iter().find(|line| line.text == text).unwrap_or_else(|| panic!("{text}: {lines:?}")).rect.map(|v| (v * 10.0).round() / 10.0)
+    };
+    assert_eq!([place(&doc, "AB1234")[0], place(&doc, "August")[0], place(&doc, "33,33")[0]], [192.0, 192.0, 282.0]);
+    let kept: Vec<_> = ["Invoice Number", "77,77", "1 May", "Period"].map(|text| place(&doc, text)).to_vec();
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let index = blocks.iter().position(|block| block.text == "AB1234").unwrap_or_else(|| panic!("{blocks:?}"));
+    text::replace_block(&mut doc, 0, index, "NL2027").unwrap();
+    assert_eq!(place(&doc, "NL2027")[0], 192.0);
+    assert_eq!(["Invoice Number", "77,77", "1 May", "Period"].map(|text| place(&doc, text)).to_vec(), kept);
+}
+
+/// Words of a justified line are moved apart too, and stay one line.
+#[test]
+fn a_justified_line_drawn_in_one_go_stays_one_line() {
+    let doc = multi_stream_page(&["BT /F1 10 Tf 72 700 Td [(We ) -400 (sail ) -380 (out ) -390 (at) -700 (nine)] TJ ET"]);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["We sail out at nine"]);
+}
+
+/// Two words moved to both margins of a justified column are a line of it, however far apart.
+#[test]
+fn a_justified_line_of_two_words_stays_in_its_paragraph() {
+    let width = |text: &str| pdfcraft_fonts::Std14::Helvetica.text_width(text, 10.0);
+    let above = "The boat leaves at nine from the long pier and";
+    let jump = (width("passengers") + width("are") - width(above)) * 100.0;
+    let content = format!("BT /F1 10 Tf 72 700 Td ({above}) Tj 0 -12 Td [(passengers) {jump} (are)] TJ 0 -12 Td (kindly asked to be early) Tj ET");
+    let blocks = text::text_blocks(&multi_stream_page(&[&content]), 0).unwrap();
+    assert_eq!(blocks.iter().map(|block| block.rows.len()).collect::<Vec<_>>(), [3], "{blocks:?}");
+}
+
+/// A picture drawn after such a row is still the one that is found and moved.
+#[test]
+fn a_picture_after_a_row_drawn_in_one_go_is_the_one_moved() {
+    let mut doc = multi_stream_page(&["BT /F1 10 Tf 72 700 Td [(Total) -9000 (77,77) -9000 (EUR)] TJ ET q 50 0 0 40 100 300 cm /Im0 Do Q"]);
+    let image = {
+        let mut dict = Dict::new();
+        for (key, value) in [
+            ("Subtype", Object::name("Image")),
+            ("ColorSpace", Object::name("DeviceGray")),
+            ("BitsPerComponent", Object::Int(8)),
+            ("Width", Object::Int(1)),
+            ("Height", Object::Int(1)),
+        ] {
+            dict.set(key.as_bytes().to_vec(), value);
+        }
+        doc.add(Object::Stream(Stream::from_raw(dict, vec![0])))
+    };
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |page| {
+        let mut resources = page.get(b"Resources").and_then(Object::as_dict).cloned().unwrap();
+        let mut xobjects = Dict::new();
+        xobjects.set(b"Im0".to_vec(), Object::Ref(image));
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        page.set(b"Resources".to_vec(), Object::Dict(resources));
+    })
+    .unwrap();
+    let found = images::page_images(&doc, 0).unwrap();
+    assert_eq!(found.len(), 1);
+    images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform([1.0, 0.0, 0.0, 1.0, 100.0, 0.0])).unwrap();
+    let left = |doc: &Document| images::page_images(doc, 0).unwrap()[0].rect[0];
+    assert!((left(&doc) - 200.0).abs() < 0.01, "{}", left(&doc));
+    // Selected together with one of the cells, both move and the other cells stay.
+    let start = |doc: &Document, text: &str| text::text_lines(doc, 0).unwrap().iter().find(|line| line.text == text).unwrap().rect[0];
+    let before = ["Total", "77,77", "EUR"].map(|text| start(&doc, text));
+    let cell = text::text_blocks(&doc, 0).unwrap().iter().position(|block| block.text == "77,77").unwrap();
+    let targets = [(ObjectKind::Text, cell), (ObjectKind::Image, 0)].map(|(kind, index)| ObjectTarget { kind, index });
+    move_objects(&mut doc, 0, &targets, [5.0, 0.0]).unwrap();
+    assert!((left(&doc) - 205.0).abs() < 0.01, "{}", left(&doc));
+    let moved = ["Total", "77,77", "EUR"].map(|text| start(&doc, text));
+    assert!(moved.iter().zip([0.0, 5.0, 0.0]).zip(before).all(|((now, by), was)| (now - was - by).abs() < 0.01), "{before:?} {moved:?}");
 }

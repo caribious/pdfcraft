@@ -239,6 +239,45 @@ pub(super) fn past_other_text(shown: &[Shown]) -> HashSet<usize> {
     after.map(|(_, now)| now.0).collect()
 }
 
+/// Which of `shown` come after the one wide gap of a justified line, whose few words were moved to
+/// both margins: the line before it runs from the same edge to the same edge without a gap.
+pub(super) fn spread_to_the_margin(shown: &[Shown]) -> HashSet<usize> {
+    /// A row of text: its offset across, where its first letter starts and its last one ends, and
+    /// the run after its one wide gap, if it has any.
+    struct Row {
+        across: f64,
+        from: f64,
+        to: f64,
+        height: f64,
+        gaps: usize,
+        after: usize,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for (i, s) in shown.iter().enumerate().filter(|(_, s)| !s.text.trim().is_empty() && s.state.render_mode != 3) {
+        let (dir, _, _, across) = s.span();
+        let (Some(first), Some(last)) = (s.ink.first(), s.ink.last()) else { continue };
+        let height = s.frame[3] - s.frame[1];
+        let sane = (dir.0 - 1.0).abs() < 1e-3 && [first[0], last[2], across, height].iter().all(|v| v.is_finite());
+        match rows.last_mut().filter(|row| sane && (row.across - across).abs() < height * 0.1 && first[0] > row.to - height) {
+            Some(row) => {
+                if first[0] - row.to > height {
+                    row.gaps += 1;
+                    row.after = i;
+                }
+                row.to = last[2];
+            }
+            None => rows.push(Row { across, from: first[0], to: last[2], height, gaps: 0, after: i }),
+        }
+    }
+    let spread = rows.iter().zip(rows.iter().skip(1)).filter(|(above, row)| {
+        let (height, step) = (row.height, above.across - row.across);
+        let full = above.gaps == 0 && above.to - above.from > height * 12.0;
+        let same = (above.from - row.from).abs() < height * 0.1 && (above.to - row.to).abs() < height * 0.25;
+        row.gaps == 1 && full && same && step > 0.0 && step < height * 2.0 && (above.height - height).abs() < height * 0.1
+    });
+    spread.map(|(_, row)| row.after).collect()
+}
+
 /// The rows something is at, by quarter point along them: the first and the last one.
 #[derive(Default)]
 struct Edges(HashMap<i64, (i64, i64)>);

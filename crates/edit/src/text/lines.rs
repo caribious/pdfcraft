@@ -131,7 +131,8 @@ fn only_unfinished(doc: &Document, s: &Stream, data: &[u8], budget: &mut DecodeB
 
 /// The page's content streams as listed, each with its decoded data, within one page's
 /// [`DecodeBudget`]. An error when the content runs past it: reading or rewriting a page from
-/// part of its content would lose the rest.
+/// part of its content would lose the rest. A row drawn in one go with jumps from column to column is
+/// read, and written back, as an operator for each column.
 pub(crate) fn content_streams(doc: &Document, page: &Dict) -> Result<Vec<ContentStream>, EditError> {
     content_streams_within(doc, page, &mut DecodeBudget::page())
 }
@@ -139,6 +140,16 @@ pub(crate) fn content_streams(doc: &Document, page: &Dict) -> Result<Vec<Content
 /// [`content_streams`], decoded against `budget`, which a walk of the page's forms then goes on
 /// spending.
 pub(crate) fn content_streams_within(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Result<Vec<ContentStream>, EditError> {
+    let mut streams = streams_as_written(doc, page, budget)?;
+    for stream in &mut streams {
+        stream.data = super::jumps::apart(std::mem::take(&mut stream.data));
+    }
+    Ok(streams)
+}
+
+/// [`content_streams_within`] with each row still the one operator that draws it: for reading text,
+/// which keeps a row's cells on one line.
+fn streams_as_written(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Result<Vec<ContentStream>, EditError> {
     let list: Vec<Object> = match page.get(b"Contents") {
         None => Vec::new(),
         Some(c) => match &*doc.resolve(c) {
@@ -526,6 +537,7 @@ fn text_lines_in(
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.paragraphs = super::marks::paragraphs(doc, &p.dict, &ops);
     let shown = interpret(doc, &ops, &res, &mut cache, &mut carry, None, actual_text.then_some(&properties))?;
     if let Some(blank_clips) = blank_clips {
         blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
@@ -533,6 +545,7 @@ fn text_lines_in(
     let rules = std::mem::take(&mut carry.rules).sorted();
     let mut columns = super::rules::column_starts(&shown);
     columns.extend(super::rules::past_other_text(&shown));
+    let spread = super::rules::spread_to_the_margin(&shown);
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     let strikes = second_strikes(&shown);
     let (own, mut again): (Vec<_>, Vec<_>) = shown.into_iter().enumerate().partition(|(at, _)| !strikes.contains_key(at));
@@ -583,7 +596,7 @@ fn text_lines_in(
                             && fill_color(&s.state.fill) == l.color
                             && same_paint(l, &s.state)
                     }))
-                && near
+                && (near || spread.contains(&at))
                 // An OCR layer is one text object over the whole scan: its words continue a line
                 // only across a word space, not across a table cell or a tab stop.
                 && (s.state.render_mode != 3 || (gap < pen.size * 0.6 && !invisible_apart))
@@ -1243,6 +1256,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
             ts: Ts { ctm: form.ctm, clip, ..ts },
             stack: Vec::new(),
             marked: Vec::new(),
+            paragraphs: std::rc::Rc::default(),
             layers: Vec::new(),
             text_left: *text_left,
             gap_space: false,
@@ -1265,7 +1279,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let p = page_dict(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
-    let streams = content_streams_within(doc, &p.dict, &mut decode)?;
+    let streams = streams_as_written(doc, &p.dict, &mut decode)?;
     let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode) };
     let mut carry = Carry::new();
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
@@ -1276,6 +1290,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     let ops = pieces.parse().ops;
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    carry.paragraphs = super::marks::paragraphs(doc, &p.dict, &ops);
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
     read_visual_indic_fonts(&mut lines);
