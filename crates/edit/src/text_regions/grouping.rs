@@ -276,6 +276,22 @@ fn respaced(line: &TextLine, next: &TextLine) -> bool {
     apart > em * 1e-5 && apart < em * 0.02 && rise.abs() < line.size * 0.005 && gap.abs() < line.size * 0.02
 }
 
+/// Whether `next` is the punctuation right after the last word of `line`, such as the colon after the
+/// name of a field: no label of its own starts with it.
+fn closes(line: &TextLine, next: &TextLine) -> bool {
+    let (rise, gap) = (line.frame_origin().1 - next.frame_origin().1, next.frame_rect()[0] - line.frame_rect()[2]);
+    next.text.starts_with([':', ';', ',', '.', ')', '?', '!', '%'])
+        && line.text.ends_with(char::is_alphanumeric)
+        && rise.abs() < line.size * 0.005
+        && gap.abs() < line.size * 0.02
+}
+
+/// Whether one of two rows is bold and the other isn't, all of it: a heading and the text beside it.
+fn other_weight(above: &[usize], row: &[usize], lines: &[TextLine]) -> bool {
+    let all = |row: &[usize], bold: bool| row.iter().filter_map(|i| lines.get(*i)).filter(|l| !l.text.trim().is_empty()).all(|l| l.bold == bold);
+    (all(above, true) && all(row, false)) || (all(above, false) && all(row, true))
+}
+
 /// Does a row open with a list marker? A bullet or a dash, or an ordered marker — digits (or a
 /// single letter) followed by `.` or `)` and then a space or the row's end, so prose such as
 /// `1.5` or `Dr. Smith` is left alone.
@@ -386,6 +402,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                     || gap > prev.size.min(line.size) * 0.01
                     || !same_style(prev, line)
                     || respaced(prev, line)
+                    || closes(prev, line)
                     || prev.text.ends_with(char::is_whitespace)
                     || line.text.starts_with(char::is_whitespace))
         });
@@ -433,6 +450,10 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             let above = block.rows.len().checked_sub(2).and_then(|i| block.rows.get(i));
             let above_first = above.and_then(|row| row.first()).and_then(|i| lines.get(*i));
             let own_leading = above_first.map(|line| (line.frame_origin().1 - prev.frame_origin().1).abs());
+            // A bold row further down than the rows above it are apart is the next heading.
+            if own_leading.is_some_and(|lead| lead > tol * 0.8 && gap > lead * 1.15) && other_weight(prev_row, row, lines) {
+                return false;
+            }
             // A producer can write each body paragraph as a separate multi-line text object.
             // A little extra space at that boundary is significant even below the blank-line
             // threshold. Inside an object, the same step can be intentional paragraph spacing

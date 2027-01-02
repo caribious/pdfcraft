@@ -416,3 +416,81 @@ fn a_word_on_a_foreign_scan_keeps_the_type_of_the_page() {
         }
     }
 }
+
+/// How many pixels of the page differ between the box `from` of `a` and the box `shift` points away in `b`.
+fn unlike(a: &(u32, u32, Vec<u8>), b: &(u32, u32, Vec<u8>), from: [f64; 4], shift: [f64; 2]) -> usize {
+    let px = |v: f64| (v * SCALE).round() as i64;
+    let at = |p: &(u32, u32, Vec<u8>), x: i64, y: i64| i32::from(p.2[((y * i64::from(p.0) + x) * 4) as usize]);
+    let (dx, dy) = (px(shift[0]), -px(shift[1]));
+    (px(H - from[3])..px(H - from[1]))
+        .flat_map(|y| (px(from[0])..px(from[2])).map(move |x| (x, y)))
+        .filter(|(x, y)| (at(a, *x, *y) - at(b, x + dx, y + dy)).abs() > 60)
+        .count()
+}
+
+/// A scanned word that moves stays the picture it is: it was typed anew in a standard face, which made
+/// other writing of a signature or a logo. Moved again, edited and deleted it goes without a trace.
+#[test]
+fn a_moved_scanned_word_keeps_its_own_ink() {
+    let mut s = Session::new();
+    let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan("Times-Roman", "Times-Bold", &["Mill", "meadow"])), None).unwrap();
+    let page = |s: &Session| {
+        let out = PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+            page: 0,
+            scale: SCALE as f32,
+            ..Default::default()
+        });
+        (out.width, out.height, out.rgba.to_vec())
+    };
+    let word = |s: &Session| {
+        let blocks = s.get(id).unwrap().text_blocks(0);
+        blocks.iter().enumerate().find(|(_, b)| b.text.contains("meadow")).map(|(i, b)| (i, b.rect)).unwrap()
+    };
+    let move_by = |s: &mut Session, offset: [f64; 2]| {
+        let objects = vec![pdfcraft_edit::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Text, index: word(s).0 }];
+        s.apply(id, Edit::MoveObjects { page: 0, objects, offset }).unwrap();
+    };
+    let before = page(&s);
+    let (_, was) = word(&s);
+    let ink = dark(&before, was);
+    assert!(ink > 100, "{ink}");
+    // Whole pixels of the scan, so each can be compared.
+    let step = 25.0 / SCALE;
+    move_by(&mut s, [step * 4.0, -step * 5.0]);
+    let after = page(&s);
+    assert_eq!(unlike(&before, &after, was, [step * 4.0, -step * 5.0]), 0, "the same ink, pixel for pixel");
+    assert_eq!(dark(&after, was), 0, "none is left");
+    assert!(s.get(id).unwrap().page_images(0).len() == 1, "the page has one picture to select: its scan");
+    move_by(&mut s, [step * 20.0, 0.0]);
+    let again = page(&s);
+    assert_eq!(unlike(&before, &again, was, [step * 24.0, -step * 5.0]), 0, "moved on, still the same ink");
+    assert_eq!(dark(&again, [was[0] + step * 4.0, was[1] - step * 5.0, was[2] + step * 4.0, was[3] - step * 5.0]), 0);
+    let (block, now) = word(&s);
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: String::new(), style: Default::default() }).unwrap();
+    assert_eq!(dark(&page(&s), now), 0, "deleted, nothing shows");
+    s.undo(id).unwrap();
+    assert_eq!(unlike(&again, &page(&s), now, [0.0, 0.0]), 0, "undo brings it back");
+    s.apply(id, Edit::EditTextBlock { page: 0, block, text: "harbour".into(), style: Default::default() }).unwrap();
+    assert!(s.get(id).unwrap().text_lines(0).iter().any(|l| l.text.contains("harbour")));
+    assert!(dark(&page(&s), now) > ink / 2, "the new word shows on top");
+}
+
+/// Deleting scanned words, one or several at once, takes their ink off the scan.
+#[test]
+fn deleted_scanned_words_leave_no_ink() {
+    let text = pdfcraft_engine::ObjectKind::Text;
+    let mut s = Session::new();
+    let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan("Helvetica", "Helvetica-Bold", &["Mill", "meadow"])), None).unwrap();
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    let objects = (0..blocks.len()).map(|index| pdfcraft_edit::ObjectTarget { kind: text, index }).collect();
+    s.apply(id, Edit::DeleteObjects { page: 0, objects }).unwrap();
+    let out = PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+        page: 0,
+        scale: SCALE as f32,
+        ..Default::default()
+    });
+    let page = (out.width, out.height, out.rgba.to_vec());
+    for b in blocks.iter() {
+        assert_eq!(dark(&page, b.rect), 0, "{}", b.text);
+    }
+}

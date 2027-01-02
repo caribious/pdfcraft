@@ -143,6 +143,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
+        | Edit::MoveScanInk { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
@@ -1139,6 +1140,18 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
+        Edit::MoveScanInk { page, words, offset } => {
+            for word in words {
+                let Some(lifted) = &word.lifted else {
+                    pdfcraft_edit::move_lifted_ink(doc, *page, word.rect, *offset)?;
+                    continue;
+                };
+                let (cover, _) = embed_image(doc, "scan.png", &lifted.cover)?;
+                let ink = if offset.is_some() { embed_image(doc, "scan.png", &lifted.ink)?.0 } else { cover };
+                let lifted = pdfcraft_edit::LiftedInk { word: word.rect, ink, cover, place: lifted.place };
+                pdfcraft_edit::place_lifted_ink(doc, *page, &lifted, *offset)?;
+            }
+        }
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,

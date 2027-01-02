@@ -1388,3 +1388,100 @@ fn a_letter_at_the_code_of_a_space_is_part_of_its_word() {
         assert!((a[0] - b[0]).abs() < 0.3 && (a[2] - b[2]).abs() < 0.3, "{:?} {:?}", line.ink, after.ink);
     }
 }
+
+/// A page scanned a hair askew has its text at that slant, word by word. An edit keeps the words in
+/// their places and the row at its slant.
+#[test]
+fn a_row_scanned_a_hair_askew_keeps_its_words_and_its_slant() {
+    let words = [("parcel", 72.0), ("42:", 100.5), ("green", 118.0), ("tree", 145.0), ("farm", 166.0), ("gate", 400.0)];
+    let slant = 0.006;
+    let shown: String = words
+        .iter()
+        .zip([0.05, 0.0, -0.03, 0.01, -0.02, 0.04])
+        .map(|((word, x), spacing)| format!("{spacing} Tc 9 {} {} 9 {x} {} Tm ({word} ) Tj ", 9.0 * slant, -9.0 * slant, 700.0 + (x - 72.0) * slant))
+        .collect();
+    for count in [5, 6] {
+        let shown = if count == 6 { shown.clone() } else { shown.split("0.04 Tc").next().unwrap().to_string() };
+        let mut doc = page(&format!("BT /F1 1 Tf {shown} ET"), "Helvetica");
+        let ink = |doc: &Document| -> Vec<[f64; 4]> { text::text_lines(doc, 0).unwrap().into_iter().flat_map(|line| line.ink).collect() };
+        let before = ink(&doc);
+        let draft = text::text_blocks(&doc, 0).unwrap().remove(0).editor_text.replace("tree", "teer");
+        text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        let after = ink(&doc);
+        assert_eq!(before.len(), after.len());
+        for (a, b) in before.iter().zip(&after) {
+            assert!((a[0] - b[0]).abs() < 1.5 && (a[1] - b[1]).abs() < 0.2, "{before:?}\n{after:?}");
+        }
+    }
+}
+
+/// A mail's header sets the name of a field and its colon as objects that touch: no label of its own
+/// starts with a colon.
+#[test]
+fn a_colon_against_its_word_is_in_one_box_with_it() {
+    // "Date" is 19.008 points wide in Helvetica at 9.
+    let content = "q 1 0 0 1 72 700 cm BT /F1 9 Tf (Date) Tj ET Q q 1 0 0 1 91.008 700 cm BT /F1 9 Tf (:) Tj ET Q \
+        q 1 0 0 1 98 700 cm BT /F1 9 Tf (the first of May) Tj ET Q";
+    let doc = page(content, "Helvetica");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.iter().map(|block| block.editor_text.as_str()).collect::<Vec<_>>(), ["Date: the first of May"]);
+}
+
+/// A bold heading under two rows with more room above it stays a box of its own, also once an edit
+/// has put one of the rows in a text object of its own.
+#[test]
+fn a_bold_heading_stays_out_of_the_rows_an_edit_rewrote() {
+    let content = "BT /Standard <</MCID 0>> BDC /F1 8 Tf 77 760 Td (A sum of money) Tj 0 -60 Td [(Number)-90( of)-90( days)] TJ EMC \
+        /Standard <</MCID 1>> BDC 0 -12 TD (Name of the sender) Tj EMC ET /Standard <</MCID 2>> BDC BT /F2 9 Tf 72 672.5 Td (More terms) Tj ET EMC";
+    let mut doc = page(content, "Helvetica-Bold");
+    let boxes = |doc: &Document| text::text_blocks(doc, 0).unwrap().iter().map(|block| block.rows.len()).collect::<Vec<_>>();
+    let before = boxes(&doc);
+    assert_eq!(before, [1, 2, 1]);
+    text::replace_block(&mut doc, 0, 1, "Number of syad\nName of the sender").unwrap();
+    assert_eq!(boxes(&doc), before, "{}", String::from_utf8_lossy(&page_content_bytes(&doc, 0)));
+}
+
+/// The space between a bold word and the text after it can be a little more or less than a space of
+/// either: what follows stays where it is.
+#[test]
+fn text_after_a_bold_word_stays_in_its_place() {
+    for left in [120.12, 122.92] {
+        let content = format!(
+            "BT /F2 11 Tf 72 700 Td (Traveller) Tj ET BT /F1 11 Tf 117.859 700 Td ( ) Tj ET q 1 0 0 1 {left} 700 cm BT /F1 11 Tf (is anyone on the boat) Tj ET Q"
+        );
+        let mut doc = page(&content, "Helvetica-Bold");
+        let ink = |doc: &Document| -> Vec<f64> { text::text_lines(doc, 0).unwrap().iter().flat_map(|line| line.ink.iter().map(|r| r[0])).collect() };
+        let before = ink(&doc);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1);
+        text::replace_block(&mut doc, 0, 0, &blocks[0].editor_text.replace("boat", "ship")).unwrap();
+        let after = ink(&doc);
+        assert_eq!(before.len(), after.len());
+        assert!(before.iter().zip(&after).all(|(a, b)| (a - b).abs() < 0.3), "{before:?} {after:?}");
+    }
+}
+
+/// A word with its space in a text object of its own, in a subset that has no space to show: the
+/// space is as wide as the page leaves it, and the letters aren't squeezed to make up for it.
+#[test]
+fn a_word_by_itself_keeps_the_width_of_its_letters() {
+    let content = "q 1 0 0 1 72 700 cm BT /F2 12 Tf (ba) Tj [-278] TJ ET Q q 1 0 0 1 88.68 700 cm BT /F2 12 Tf (ab) Tj ET Q";
+    let mut doc = text_page(content);
+    let before: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().flat_map(|line| line.ink.iter().flat_map(|r| [r[0], r[2]])).collect();
+    let text = text::text_blocks(&doc, 0).unwrap().remove(0).editor_text;
+    text::replace_block(&mut doc, 0, 0, &text.replace("ab", "bb")).unwrap();
+    let after: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().flat_map(|line| line.ink.iter().flat_map(|r| [r[0], r[2]])).collect();
+    assert!(before.len() == after.len() && before.iter().zip(&after).take(3).all(|(a, b)| (a - b).abs() < 0.2), "{text:?} {before:?} {after:?}");
+}
+
+/// A list's number, the space after it in another font and its text at a tab stop are one box, and stay
+/// one after an edit.
+#[test]
+fn a_number_and_its_text_at_a_tab_stop_stay_one_box() {
+    let content = "BT /F1 12 Tf 72 700 Td (1.) Tj ET BT /F2 12 Tf 82.008 700 Td ( ) Tj ET BT /F2 12 Tf 101 700 Td (Crew and galley ) Tj ET";
+    let mut doc = page(content, "Helvetica-Bold");
+    let boxes = |doc: &Document| text::text_blocks(doc, 0).unwrap().iter().map(|block| block.editor_text.clone()).collect::<Vec<_>>();
+    assert_eq!(boxes(&doc), ["1. Crew and galley "]);
+    text::replace_block(&mut doc, 0, 0, "1. Crew and yellag ").unwrap();
+    assert_eq!(boxes(&doc), ["1. Crew and yellag "], "{}", String::from_utf8_lossy(&page_content_bytes(&doc, 0)));
+}

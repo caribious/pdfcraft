@@ -4,6 +4,9 @@ use super::fallback::{adopt_source_font, continues_font, same_paint};
 use super::interp::{Carry, Clip, FontId, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
+/// The sine up to which a line counts as level: half a degree, as a page goes through a scanner.
+const ASKEW: f64 = 0.009;
+
 impl TextLine {
     /// The baseline's height in user space.
     pub fn origin_baseline(&self) -> f64 {
@@ -73,7 +76,13 @@ impl TextLine {
     /// turned a quarter, as landscape pages often are, isn't).
     pub(crate) fn upright(&self) -> bool {
         let (x, y) = self.direction();
-        (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
+        (x - 1.0).abs() < 1e-3 && y.abs() < ASKEW
+    }
+
+    /// How much its baseline rises for each point along the page: a scan can be a hair askew.
+    pub(crate) fn slant(&self) -> f64 {
+        let (x, y) = self.direction();
+        if x > 0.5 { y / x } else { 0.0 }
     }
 
     /// Where it starts as `(along, across)` its baseline: user space turned to the text's direction.

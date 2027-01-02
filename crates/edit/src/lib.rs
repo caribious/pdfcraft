@@ -47,7 +47,9 @@ pub use text::strip_subset_tag;
 mod background;
 pub use background::page_background;
 mod rules;
+mod scan_ink;
 pub use rules::page_rules;
+pub use scan_ink::{LiftedInk, has_lifted_ink, move_lifted_ink, place_lifted_ink};
 pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,

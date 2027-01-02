@@ -1094,9 +1094,15 @@ impl ImageState {
     }
 }
 
-/// The images and Form artwork page `page` (0-based) draws, in drawing order.
+/// The images and Form artwork page `page` (0-based) draws, in drawing order, without the ink a
+/// moved word of a scan took along ([`crate::scan_ink`]): that goes with its text.
 /// Forms stay intact: no traversal or rewriting of their internal objects is needed.
 pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditError> {
+    drawn_images(doc, page, false)
+}
+
+/// [`page_images`]; with `lifted`, the ink moved words took along too.
+fn drawn_images(doc: &Document, page: usize, lifted: bool) -> Result<Vec<PageImage>, EditError> {
     let p = page_of(doc, page)?;
     let xo = xobjects(doc, &p.dict);
     let mut out = Vec::new();
@@ -1111,6 +1117,9 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Some(resource) = xo.get(name) else { continue };
             let obj = doc.resolve(resource);
             let Object::Stream(s) = &*obj else { continue };
+            if !lifted && crate::scan_ink::is_lifted(&s.dict) {
+                continue;
+            }
             let is_form = crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form");
             let (matrix, bounds) = if is_form {
                 let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
@@ -2612,7 +2621,7 @@ pub(crate) fn selectable_images(
 /// Whether an XObject drawn at or after operator `from` of the page's joined operators shows
 /// inside `rect` (user space).
 pub(crate) fn painted_over(doc: &Document, page: usize, rect: [f64; 4], from: usize) -> Result<bool, EditError> {
-    Ok(page_images(doc, page)?.iter().any(|i| i.op >= from && i.visible_rect.and_then(|v| intersection(v, rect)).is_some()))
+    Ok(drawn_images(doc, page, true)?.iter().any(|i| i.op >= from && i.visible_rect.and_then(|v| intersection(v, rect)).is_some()))
 }
 
 fn transform_image(

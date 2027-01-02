@@ -1,0 +1,534 @@
+//! Edit a PDF ▸ moving a word on a scan: the ink itself is lifted off the paper and goes along, so a
+//! signature or a logo the recogniser read as a word stays the picture it is. Ink of another colour
+//! (the stamp under a signature) and rules stay, and the paper closes over what left.
+
+use std::collections::VecDeque;
+
+/// How far a channel is from the paper's (0–1) where there is ink.
+const INK: f32 = 0.15;
+/// From here on the colour of the ink is told; fainter pixels take that of the ones round them.
+const TELLS: f32 = 0.25;
+/// Fainter than this is the paper's grain.
+const GRAIN: f32 = 0.04;
+
+/// A rectangle of pixels: left, top, right, bottom.
+pub(crate) type Box4 = [usize; 4];
+
+/// What was lifted: two pictures of the same pixels ([`Lifted::area`] of the picture read).
+pub(crate) struct Lifted {
+    pub(crate) area: Box4,
+    /// The ink, premultiplied RGBA (its colour where it is clear): over the paper it looks as it did.
+    pub(crate) ink: Vec<u8>,
+    /// What closes the place it left: opaque there, clear elsewhere.
+    pub(crate) cover: Vec<u8>,
+}
+
+struct Pixels {
+    w: usize,
+    h: usize,
+    rgb: Vec<[f32; 3]>,
+    /// From the paper to the pixel, and how far.
+    away: Vec<[f32; 3]>,
+    depth: Vec<f32>,
+}
+
+impl Pixels {
+    fn at(&self, i: usize) -> ([f32; 3], f32) {
+        (self.away.get(i).copied().unwrap_or_default(), self.depth.get(i).copied().unwrap_or_default())
+    }
+
+    /// How much darker than the paper, seen as grey.
+    fn grey(&self, i: usize) -> f32 {
+        let [r, g, b] = self.at(i).0;
+        0.299 * r + 0.587 * g + 0.114 * b
+    }
+
+    fn unit(&self, i: usize) -> [f32; 3] {
+        let [a, b, c] = self.at(i).0;
+        let len = (a * a + b * b + c * c).sqrt().max(1e-6);
+        [a / len, b / len, c / len]
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn inside(i: usize, w: usize, b: Box4) -> bool {
+    let (x, y) = (i % w, i / w);
+    x >= b[0] && x < b[2] && y >= b[1] && y < b[3]
+}
+
+fn flag(mask: &[bool], i: usize) -> bool {
+    mask.get(i).copied().unwrap_or(false)
+}
+
+/// The median of each channel over the pixels `keep` takes.
+fn median(rgb: &[[f32; 3]], keep: impl Fn(usize) -> bool) -> Option<[f32; 3]> {
+    let taken: Vec<[f32; 3]> = rgb.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(_, c)| *c).collect();
+    let mut out = [0.0; 3];
+    for (n, v) in out.iter_mut().enumerate() {
+        let mut channel: Vec<f32> = taken.iter().filter_map(|c| c.get(n).copied()).collect();
+        let mid = channel.len() / 2;
+        if channel.is_empty() {
+            return None;
+        }
+        *v = *channel.select_nth_unstable_by(mid, f32::total_cmp).1;
+    }
+    Some(out)
+}
+
+/// The value a share `part` (0–1) of `values` is below.
+fn quantile(mut values: Vec<f32>, part: f32) -> Option<f32> {
+    let at = ((values.len() as f32 * part) as usize).min(values.len().checked_sub(1)?);
+    Some(*values.select_nth_unstable_by(at, f32::total_cmp).1)
+}
+
+/// An ink at the word.
+#[derive(Clone, Copy, Debug)]
+struct Ink {
+    /// Its colour, as a direction from the paper's.
+    way: [f32; 3],
+    /// How dark its strokes are (0–1, seen as grey).
+    dark: f32,
+    /// How many rows of pixels it reaches over.
+    tall: usize,
+}
+
+/// The inks in `word`: the one that is the word, and when another shows there that goes on outside it
+/// (a stamp under a signature, a coloured rule), that one.
+fn inks(px: &Pixels, word: Box4) -> Option<(Ink, Option<Ink>)> {
+    let mut left: Vec<usize> = (0..px.depth.len()).filter(|i| inside(*i, px.w, word) && px.at(*i).1 > TELLS).collect();
+    let total = left.len();
+    let mut found: Vec<Ink> = Vec::new();
+    while found.len() < 3 && left.len() * 12 > total {
+        // The direction most ink lies round, from a sample of it.
+        let sample: Vec<[f32; 3]> = left.iter().step_by((left.len() / 1500).max(1)).map(|i| px.unit(*i)).collect();
+        let near = |c: [f32; 3]| sample.iter().filter(|u| dot(**u, c) > 0.988).count();
+        let Some(peak) = sample.iter().step_by((sample.len() / 150).max(1)).copied().max_by_key(|c| near(*c)) else { break };
+        let (taken, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|i| dot(px.unit(**i), peak) > 0.978);
+        if taken.len() * 12 <= total {
+            break;
+        }
+        let mut rows = vec![0usize; px.h];
+        taken.iter().for_each(|i| {
+            if let Some(n) = rows.get_mut(i / px.w) {
+                *n += 1;
+            }
+        });
+        let first = rows.iter().position(|n| *n > 1).unwrap_or(0);
+        let last = rows.iter().rposition(|n| *n > 1).unwrap_or(0);
+        let sum = taken.iter().fold([0.0f32; 3], |s, i| {
+            let u = px.unit(*i);
+            [s[0] + u[0], s[1] + u[1], s[2] + u[2]]
+        });
+        let len = dot(sum, sum).sqrt().max(1e-6);
+        let dark = quantile(taken.iter().map(|i| px.grey(*i)).collect(), 0.8).unwrap_or(0.0);
+        found.push(Ink { way: sum.map(|v| v / len), dark, tall: last.saturating_sub(first) });
+        left = rest;
+    }
+    found.sort_by_key(|ink| std::cmp::Reverse(ink.tall));
+    let main = found.first().copied()?;
+    // The soft edge of a stroke is paler and can be tinged: what lies against the word's strokes tells
+    // of no other ink.
+    let stroke: Vec<bool> =
+        (0..px.depth.len()).map(|i| px.at(i).1 > TELLS && px.grey(i) > main.dark * 0.7 && dot(px.unit(i), main.way) > 0.978).collect();
+    let beside = grown(&stroke, px.w, px.h, 2);
+    let other = found.into_iter().skip(1).find(|other| {
+        let angle = dot(main.way, other.way);
+        let unlike = angle < 0.906 || (angle < 0.97 && (main.dark > other.dark * 1.35 || other.dark > main.dark * 1.35));
+        let (mut within, mut outside) = (0usize, 0usize);
+        for i in (0..px.depth.len()).filter(|i| px.at(*i).1 > TELLS && !flag(&beside, *i)) {
+            let u = px.unit(i);
+            if dot(u, other.way) > dot(u, main.way) {
+                *(if inside(i, px.w, word) { &mut within } else { &mut outside }) += 1;
+            }
+        }
+        unlike && other.tall * 20 < main.tall * 17 && within * 20 > total && outside * 6 > within
+    });
+    Some((main, other))
+}
+
+/// Which pixels are not of the ink `main`, the word's, but of `other`. The edge of a light ink is as
+/// grey as that of a dark one, so only what is clearly one or the other tells; the rest goes with what
+/// is next to it.
+fn of_another(px: &Pixels, main: Ink, other: Ink) -> Vec<bool> {
+    let (w, h, n) = (px.w, px.h, px.depth.len());
+    let between = (main.dark + other.dark) / 2.0;
+    let by_dark = dot(main.way, other.way) > 0.906;
+    let mut told: Vec<Option<bool>> = (0..n)
+        .map(|i| {
+            let (u, dark) = (px.unit(i), px.grey(i));
+            let theirs = dot(u, other.way) > dot(u, main.way);
+            if px.at(i).1 <= TELLS {
+                None
+            } else if !by_dark {
+                Some(theirs)
+            } else if main.dark > other.dark {
+                // A dark word over a light ink.
+                if dark > between { Some(false) } else { theirs.then_some(true) }
+            } else if dark > between {
+                Some(true)
+            } else {
+                (!theirs).then_some(false)
+            }
+        })
+        .collect();
+    for _ in 0..10 {
+        let next: Vec<Option<bool>> = (0..n)
+            .map(|i| {
+                told.get(i).copied().flatten().or_else(|| {
+                    if px.at(i).1 <= INK / 2.0 {
+                        return None;
+                    }
+                    let (x, y) = (i % w, i / w);
+                    let (mut theirs, mut ours) = (0, 0);
+                    for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                        for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                            match told.get(ny * w + nx).copied().flatten() {
+                                Some(true) => theirs += 1,
+                                Some(false) => ours += 1,
+                                None => {}
+                            }
+                        }
+                    }
+                    (theirs + ours > 0).then_some(theirs >= ours)
+                })
+            })
+            .collect();
+        if next == told {
+            break;
+        }
+        told = next;
+    }
+    (0..n).map(|i| told.get(i).copied().flatten().unwrap_or(px.at(i).1 > INK)).collect()
+}
+
+/// Runs of `mask` longer than `least` that go on well past `word`, along the rows or down the columns: a
+/// rule through or under the word, which is none of it.
+fn rules(mask: &[bool], w: usize, h: usize, word: Box4, least: usize) -> Vec<bool> {
+    let mut out = vec![false; mask.len()];
+    for down in [false, true] {
+        let (lines, along) = if down { (w, h) } else { (h, w) };
+        let (from, to) = if down { (word[1], word[3]) } else { (word[0], word[2]) };
+        let index = |line: usize, at: usize| if down { at * w + line } else { line * w + at };
+        for line in 0..lines {
+            let mut start = 0;
+            for at in 0..=along {
+                if at < along && flag(mask, index(line, at)) {
+                    continue;
+                }
+                if at - start > least && (start + 4 < from || at > to + 4) {
+                    (start..at).for_each(|k| {
+                        if let Some(v) = out.get_mut(index(line, k)) {
+                            *v = true;
+                        }
+                    });
+                }
+                start = at + 1;
+            }
+        }
+    }
+    out
+}
+
+/// `mask` with every pixel within `by` of one of its pixels.
+fn grown(mask: &[bool], w: usize, h: usize, by: usize) -> Vec<bool> {
+    let mut out = mask.to_vec();
+    for (i, _) in mask.iter().enumerate().filter(|(_, on)| **on) {
+        let (x, y) = (i % w, i / w);
+        for ny in y.saturating_sub(by)..=(y + by).min(h - 1) {
+            for nx in x.saturating_sub(by)..=(x + by).min(w - 1) {
+                if let Some(v) = out.get_mut(ny * w + nx) {
+                    *v = true;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Lift the ink of the word at `word` off `rgba` (`w` × `h` opaque pixels, with some of the page
+/// round the word). `None` when no ink shows there.
+pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted> {
+    let word = [word[0].min(w), word[1].min(h), word[2].min(w), word[3].min(h)];
+    if w == 0 || h == 0 || rgba.len() != w.checked_mul(h)?.checked_mul(4)? || word[2] <= word[0] || word[3] <= word[1] {
+        return None;
+    }
+    let rgb: Vec<[f32; 3]> = rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]].map(|c| f32::from(c) / 255.0)).collect();
+    let paper = median(&rgb, |i| !inside(i, w, word)).or_else(|| median(&rgb, |_| true))?;
+    let away: Vec<[f32; 3]> = rgb.iter().map(|c| [paper[0] - c[0], paper[1] - c[1], paper[2] - c[2]]).collect();
+    let depth: Vec<f32> = away.iter().map(|v| v.iter().fold(0.0f32, |m, d| m.max(d.abs()))).collect();
+    let px = Pixels { w, h, rgb, away, depth };
+    let tall = word[3] - word[1];
+
+    let (main, second) = inks(&px, word)?;
+    // Which pixels are of another ink than the word's.
+    let other = second.map_or_else(|| vec![false; px.depth.len()], |second| of_another(&px, main, second));
+    let ink: Vec<bool> = px.depth.iter().map(|d| *d > INK).collect();
+    let mine: Vec<bool> = ink.iter().zip(&other).map(|(a, b)| *a && !*b).collect();
+
+    // Ink that hangs together goes whole when most of it is the word's: a signature's loop past the
+    // box. Of what goes on out of sight, or is mostly elsewhere, only the part in the box goes.
+    let pad = tall / 16 + 1;
+    let reach = [word[0].saturating_sub(pad), word[1].saturating_sub(pad), (word[2] + pad).min(w), (word[3] + pad).min(h)];
+    let ruled = rules(&mine, w, h, reach, tall + tall / 2);
+    let mut seen = vec![false; mine.len()];
+    let mut taken = vec![false; mine.len()];
+    for start in 0..mine.len() {
+        if !flag(&mine, start) || flag(&ruled, start) || flag(&seen, start) {
+            continue;
+        }
+        let (mut whole, mut queue) = (Vec::new(), VecDeque::from([start]));
+        if let Some(s) = seen.get_mut(start) {
+            *s = true;
+        }
+        let (mut within, mut cut_off, mut against) = (0usize, false, false);
+        let mut span = [w, h, 0, 0];
+        while let Some(i) = queue.pop_front() {
+            whole.push(i);
+            within += usize::from(inside(i, w, reach));
+            let (x, y) = (i % w, i / w);
+            span = [span[0].min(x), span[1].min(y), span[2].max(x + 1), span[3].max(y + 1)];
+            cut_off |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let n = ny * w + nx;
+                    against |= flag(&ink, n) && flag(&other, n);
+                    if flag(&mine, n)
+                        && !flag(&ruled, n)
+                        && let Some(s) = seen.get_mut(n).filter(|s| !**s)
+                    {
+                        *s = true;
+                        queue.push_back(n);
+                    }
+                }
+            }
+        }
+        // A speck in the other ink is a dark spot of that.
+        let pale = || quantile(whole.iter().map(|i| px.grey(*i)).collect(), 0.8).is_some_and(|dark| dark < main.dark * 0.85);
+        if against && (whole.len() < tall / 8 || (whole.len() < tall * 2 && pale())) {
+            continue;
+        }
+        // A letter the box was drawn through is the word's all the same.
+        let letter = span[3] - span[1] <= tall + tall / 2 && span[2] - span[0] <= tall + tall / 2;
+        let all = !cut_off && (within * 2 >= whole.len() || (letter && within * 5 >= whole.len()));
+        for i in whole.into_iter().filter(|i| all || inside(*i, w, reach)) {
+            if let Some(t) = taken.get_mut(i) {
+                *t = true;
+            }
+        }
+    }
+    if !taken.iter().any(|t| *t) {
+        return None;
+    }
+
+    let stays = |i: usize| flag(&ink, i) && !flag(&taken, i);
+    // The soft edge of the ink goes along, and the cover reaches a little further still.
+    let edge = (tall / 40).clamp(2, 4);
+    let soft: Vec<bool> =
+        grown(&taken, w, h, edge).into_iter().enumerate().map(|(i, on)| on && !stays(i) && (flag(&taken, i) || !flag(&other, i))).collect();
+    // Another ink is tinged by the strokes that cross it: it closes over them from a little further.
+    let tinged = grown(&taken, w, h, 2);
+    // So is the grain a picture's compression leaves round dark ink: it goes as well, where no other ink is.
+    let grain = grown(&taken, w, h, edge + 5);
+    let beside = grown(&(0..ink.len()).map(stays).collect::<Vec<_>>(), w, h, 3);
+    let under: Vec<bool> =
+        grown(&taken, w, h, edge + 1).into_iter().enumerate().map(|(i, on)| on && (!stays(i) || (flag(&other, i) && flag(&tinged, i)))).collect();
+    let hole: Vec<bool> = under.iter().enumerate().map(|(i, on)| *on || (flag(&grain, i) && !stays(i) && !flag(&beside, i))).collect();
+
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (i, _) in hole.iter().enumerate().filter(|(_, on)| **on) {
+        (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w + 1), y1.max(i / w + 1));
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let closed = close(
+        &px,
+        &hole,
+        &under,
+        second.map(|second| (tall / 16 + 3, if main.dark > second.dark { (main.dark + second.dark) / 2.0 } else { f32::MAX })),
+        paper,
+    );
+    // What is clear has a colour all the same: a viewer that smooths the picture mixes it in.
+    let core = median(&px.rgb, |i| flag(&taken, i)).unwrap_or(paper).map(byte);
+    let blank = paper.map(byte);
+    let (mut ink_out, mut cover) = (Vec::new(), Vec::new());
+    for i in (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * w + x)) {
+        // The least ink that gives the pixel over the paper.
+        let (v, _) = px.at(i);
+        let need = v.iter().zip(paper).map(|(v, p)| if *v > 0.0 { v / p.max(1e-3) } else { -v / (1.0 - p).max(1e-3) }).fold(0.0f32, f32::max);
+        let a = if flag(&soft, i) && need > GRAIN { need.min(1.0) } else { 0.0 };
+        let a8 = byte(a);
+        let c = px.rgb.get(i).copied().unwrap_or_default();
+        for n in 0..3 {
+            let (c, p) = (c.get(n).copied().unwrap_or_default(), paper.get(n).copied().unwrap_or_default());
+            ink_out.push(if a8 == 0 { core.get(n).copied().unwrap_or_default() } else { byte(c - (1.0 - a) * p).min(a8) });
+        }
+        ink_out.push(a8);
+        match closed.get(i).copied().flatten() {
+            Some(c) => cover.extend([byte(c[0]), byte(c[1]), byte(c[2]), 255]),
+            None => cover.extend([blank[0], blank[1], blank[2], 0]),
+        }
+    }
+    Some(Lifted { area: [x0, y0, x1, y1], ink: ink_out, cover })
+}
+
+/// What shows in `hole` once the ink is gone: the paper as it is round there, or, between two sides of
+/// other ink (a rule), that ink. Where another ink lies under the word, what shows within `near`
+/// pixels of what is `under` it (no darker than given with it) is mixed: a stamp is seldom even.
+fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<(usize, f32)>, paper: [f32; 3]) -> Vec<Option<[f32; 3]>> {
+    let (w, h) = (px.w, px.h);
+    // For each pixel, the nearest one that stays: before and after it, along the row and the column.
+    let mut sides: [Vec<Option<usize>>; 4] = std::array::from_fn(|_| vec![None; hole.len()]);
+    for (side, nearest) in sides.iter_mut().enumerate() {
+        let (down, back) = (side >= 2, side % 2 == 1);
+        let (lines, along) = if down { (w, h) } else { (h, w) };
+        for line in 0..lines {
+            let mut last = None;
+            for k in 0..along {
+                let at = if back { along - 1 - k } else { k };
+                let i = if down { at * w + line } else { line * w + at };
+                if !flag(hole, i) {
+                    last = Some(i);
+                }
+                if let Some(v) = nearest.get_mut(i) {
+                    *v = last;
+                }
+            }
+        }
+    }
+    let apart = |a: usize, b: usize| (a % w).abs_diff(b % w) + (a / w).abs_diff(b / w);
+    (0..hole.len())
+        .map(|i| {
+            if !flag(hole, i) {
+                return None;
+            }
+            if !flag(under, i) {
+                return Some(paper);
+            }
+            let side: [Option<usize>; 4] = std::array::from_fn(|n| sides.get(n).and_then(|s| s.get(i).copied().flatten()));
+            if let Some((by, darkest)) = near {
+                let (x, y) = (i % w, i / w);
+                let (mut sum, mut known, mut inked) = ([0.0f32; 3], 0usize, 0usize);
+                for n in (y.saturating_sub(by)..=(y + by).min(h - 1))
+                    .flat_map(|ny| (x.saturating_sub(by)..=(x + by).min(w - 1)).map(move |nx| ny * w + nx))
+                {
+                    if !flag(hole, n) && px.grey(n) < darkest {
+                        let c = px.rgb.get(n).copied().unwrap_or(paper);
+                        sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
+                        known += 1;
+                        inked += usize::from(px.at(n).1 > INK);
+                    }
+                }
+                return Some(if inked * 5 > known * 2 { sum.map(|v| v / known as f32) } else { paper });
+            }
+            let mix = |from: &[usize], plain: bool| {
+                let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
+                for s in from.iter().filter(|s| !plain || px.at(**s).1 <= GRAIN) {
+                    let k = 1.0 / apart(i, *s).max(1) as f32;
+                    let c = px.rgb.get(*s).copied().unwrap_or(paper);
+                    sum = [sum[0] + c[0] * k, sum[1] + c[1] * k, sum[2] + c[2] * k];
+                    weight += k;
+                }
+                (weight > 0.0).then(|| sum.map(|v| v / weight))
+            };
+            let inked = |s: Option<usize>| s.filter(|s| px.at(*s).1 > INK);
+            let across = [(side[0], side[1]), (side[2], side[3])].into_iter().filter_map(|(a, b)| Some((inked(a)?, inked(b)?)));
+            let closest = across.min_by_key(|(a, b)| apart(*a, i) + apart(*b, i));
+            let filled = match closest {
+                Some((a, b)) => mix(&[a, b], false),
+                None => mix(&side.into_iter().flatten().collect::<Vec<_>>(), true),
+            };
+            Some(filled.unwrap_or(paper))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const W: usize = 300;
+    const H: usize = 200;
+    const PEN: [u8; 3] = [60, 30, 140];
+    const STAMP: [u8; 3] = [120, 190, 235];
+
+    fn sheet() -> Vec<[u8; 3]> {
+        vec![[253, 253, 252]; W * H]
+    }
+
+    fn fill(sheet: &mut [[u8; 3]], [x0, y0, x1, y1]: Box4, c: [u8; 3]) {
+        (y0..y1).flat_map(|y| (x0..x1).map(move |x| y * W + x)).for_each(|i| sheet[i] = c);
+    }
+
+    /// The page after the word at `word` left it, and the ink on a white sheet.
+    fn lifted(sheet: &[[u8; 3]], word: Box4) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+        let rgba: Vec<u8> = sheet.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+        let l = lift(&rgba, W, H, word).unwrap();
+        let (mut left, mut ink) = (sheet.to_vec(), vec![[255; 3]; W * H]);
+        let wide = l.area[2] - l.area[0];
+        for (k, (i, c)) in l.ink.as_chunks::<4>().0.iter().zip(l.cover.as_chunks::<4>().0).enumerate() {
+            let at = (l.area[1] + k / wide) * W + l.area[0] + k % wide;
+            if c[3] == 255 {
+                left[at] = [c[0], c[1], c[2]];
+            }
+            if i[3] > 0 {
+                ink[at] = [i[0], i[1], i[2]].map(|v| v.saturating_add(255 - i[3]));
+            }
+        }
+        (left, ink)
+    }
+
+    fn close_to(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 25)
+    }
+
+    /// A pen stroke across a stamp, with a loop past the box its letters were read in: the stroke goes,
+    /// whole, and the stamp stays and closes over it.
+    #[test]
+    fn a_signature_leaves_the_stamp_under_it() {
+        let mut page = sheet();
+        fill(&mut page, [20, 90, 280, 130], STAMP);
+        fill(&mut page, [80, 60, 200, 66], PEN);
+        fill(&mut page, [120, 60, 126, 140], PEN);
+        let (left, ink) = lifted(&page, [100, 55, 205, 145]);
+        assert!((60..66).all(|y| close_to(ink[y * W + 83], PEN)), "the loop left of the box goes along");
+        assert!((60..140).all(|y| close_to(ink[y * W + 123], PEN)), "the stroke is whole");
+        assert!(close_to(ink[110 * W + 170], [255; 3]), "no stamp goes along");
+        assert!(close_to(left[110 * W + 123], STAMP), "the stamp closes over the stroke: {:?}", left[110 * W + 123]);
+        assert!(close_to(left[63 * W + 83], [253; 3]), "the paper is clean");
+    }
+
+    /// A word on a rule, and one that touches the next column's: the rules stay whole.
+    #[test]
+    fn a_word_leaves_the_rule_it_stands_on() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        fill(&mut page, [0, 120, 300, 123], black);
+        (0..6).for_each(|n| fill(&mut page, [100 + n * 15, 95, 105 + n * 15, if n == 2 { 130 } else { 118 }], black));
+        let (left, ink) = lifted(&page, [98, 90, 190, 126]);
+        assert!((0..300).all(|x| close_to(left[121 * W + x], black)), "the rule is whole");
+        assert!((95..118).all(|y| close_to(left[y * W + 102], [253; 3])), "the letters are gone");
+        assert!(close_to(ink[121 * W + 150], [255; 3]), "no rule goes along");
+        assert!(close_to(ink[100 * W + 102], black));
+    }
+
+    /// One uneven ink is no two: a stamp's word goes whole.
+    #[test]
+    fn a_word_in_one_uneven_ink_goes_whole() {
+        let mut page = sheet();
+        for n in 0..8 {
+            fill(&mut page, [60 + n * 20, 80, 72 + n * 20, 110], [110 + (n as u8) * 8, 180 + (n as u8) * 3, 230]);
+        }
+        let (left, _) = lifted(&page, [58, 76, 215, 114]);
+        assert!((0..W).all(|x| close_to(left[95 * W + x], [253; 3])), "nothing is left");
+    }
+
+    #[test]
+    fn plain_paper_has_no_ink_to_lift() {
+        let rgba: Vec<u8> = sheet().iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+        assert!(lift(&rgba, W, H, [50, 50, 100, 80]).is_none());
+        assert!(lift(&rgba, W, H, [50, 50, 50, 80]).is_none());
+        assert!(lift(&rgba[4..], W, H, [50, 50, 100, 80]).is_none());
+    }
+}

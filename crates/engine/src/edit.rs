@@ -18,6 +18,24 @@ pub use labels::{BATCH_LABELS, EDIT_LABELS};
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 pub(crate) use scale::check_measures_rescale;
 
+/// The ink of one scanned word ([`Edit::MoveScanInk`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScanWord {
+    /// The box of the word's paragraph, in user space.
+    pub rect: [f64; 4],
+    /// `None` when an earlier move lifted it: that picture moves on.
+    pub lifted: Option<LiftedPictures>,
+}
+
+/// The ink lifted off a scan and what closes the paper there, as PNG files of the same place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiftedPictures {
+    pub ink: Arc<Vec<u8>>,
+    pub cover: Arc<Vec<u8>>,
+    /// The unit square → that place, in user space.
+    pub place: [f64; 6],
+}
+
 /// Edits that can be applied to a document. Page indices are 0-based.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
@@ -569,6 +587,13 @@ pub enum Edit {
         page: usize,
         objects: Vec<ObjectTarget>,
         offset: [f64; 2],
+    },
+    /// The scanned ink of words of `page` that are moved or deleted, lifted off the scan to go along,
+    /// or for good without an `offset` (the session adds it to the edit, before it).
+    MoveScanInk {
+        page: usize,
+        words: Vec<ScanWord>,
+        offset: Option<[f64; 2]>,
     },
     /// Delete mixed existing and added objects together (references from one inventory of
     /// `page`), as one step: what Delete and Cut do to objects selected together.

@@ -18,7 +18,7 @@ pub(super) struct Words {
 }
 
 impl Words {
-    /// The words of `line`, when it has more than one and the page's boxes are theirs.
+    /// The words of `line`, when the page's boxes are theirs.
     pub(super) fn of(line: &TextLine) -> Option<Self> {
         let text = line.text.as_str();
         let words: Vec<(usize, &str)> = text
@@ -36,9 +36,16 @@ impl Words {
             }
         }
         let readable = line.upright() && line.origin.state.render_mode != 3 && !line.actual_text && !line.visual_order;
-        if !readable || words.len() < 2 || words.len() != ink.len() || text.chars().any(|c| crate::bidi::is_rtl(c) || (c.is_whitespace() && c != ' '))
+        if !readable
+            || words.is_empty()
+            || words.len() != ink.len()
+            || text.chars().any(|c| crate::bidi::is_rtl(c) || (c.is_whitespace() && c != ' '))
         {
             return None;
+        }
+        if let [ink] = ink.as_slice() {
+            // The room after a word by itself is that before the next line (`between`).
+            return Some(Self { drawn: ink[2] - ink[0], count: 1, space: None, own: Vec::new() });
         }
         // The byte of the last space before a word, how many there are, and the room they take.
         let mut gaps = Vec::new();
@@ -101,12 +108,14 @@ pub(super) fn hanging_left(block: &TextBlock, lines: &[TextLine]) -> Option<f64>
     second.or_else(text).filter(|left| *left >= block.rect[0])
 }
 
-/// The room between two lines of one row, when it is more than a space takes.
+/// The room between two lines of one row, unless it is the space one of them ends or starts with.
 fn between(line: &TextLine, next: &TextLine) -> Option<f64> {
     let readable = [line, next].iter().all(|line| line.upright() && line.origin.state.render_mode != 3 && !line.visual_order);
     let room = next.ink.first()?[0] - line.ink.last()?[2];
     let size = line.shown_size().max(next.shown_size());
-    (readable && room.is_finite() && room > size * 0.5 && !line.text.chars().chain(next.text.chars()).any(crate::bidi::is_rtl)).then_some(room)
+    let spaced = line.text.ends_with(' ') || next.text.starts_with(' ');
+    let own = room > size * 0.5 || (room > size * 0.05 && !(spaced && (next.rect[0] - line.rect[2]).abs() < size * 0.005));
+    (readable && room.is_finite() && own && !line.text.chars().chain(next.text.chars()).any(crate::bidi::is_rtl)).then_some(room)
 }
 
 /// Where a space with room of its own is.

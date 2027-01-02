@@ -105,6 +105,60 @@ fn face(
     Some((family, bold, false))
 }
 
+/// The working file as it is: written out only if the document holds unsaved changes, which
+/// it doesn't between edits (each one reopens the file it wrote).
+fn bytes_of(cos: &pdfcraft_cos::Document) -> Option<Arc<Vec<u8>>> {
+    if cos.is_modified() {
+        return Some(Arc::new(pdfcraft_cos::write_incremental(cos, &pdfcraft_cos::SaveOptions::default()).ok()?));
+    }
+    Some(cos.bytes().clone())
+}
+
+/// The ink of invisible paragraph `b` on `page`, lifted off the scan under it at the scan's own
+/// resolution. `Some(None)` when no ink shows there; `None` when the page can't be read.
+pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock) -> Option<Option<crate::edit::LiftedPictures>> {
+    let word = view_box(info, b.rect)?;
+    // Pixels per point of the scan the word is on: read at that, each pixel is one of the scan's.
+    let centre = [(b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0];
+    let on = |r: [f64; 4]| r[0] <= centre[0] && centre[0] <= r[2] && r[1] <= centre[1] && centre[1] <= r[3];
+    let own = pdfcraft_edit::page_images(cos, page).ok()?.iter().rev().find(|i| !i.is_form && i.width > 0 && on(i.rect)).map(|i| {
+        let [a, b, ..] = i.matrix;
+        f64::from(i.width) / a.hypot(b)
+    });
+    let scale = own.filter(|s| s.is_finite()).map_or(TYPE_SCALE, |s| s as f32).clamp(0.5, 600.0 / 72.0);
+    // A signature's loops reach past the box its letters were read in.
+    let margin = (word[3] - word[1]) * 0.75;
+    let area = [word[0] - margin, word[1] - margin, word[2] + margin, word[3] + margin];
+    let pixels = (area[2] - area[0]) * (area[3] - area[1]) * scale * scale;
+    let scale = if pixels > MAX_PIXELS { scale * (MAX_PIXELS / pixels).sqrt() } else { scale };
+    let at = |v: f32, max: f32| (v * scale).clamp(0.0, max * scale).floor() as u32;
+    let (x, y) = (at(area[0], info.width), at(area[1], info.height));
+    let (w, h) = (at(area[2], info.width).checked_sub(x).filter(|w| *w > 0)?, at(area[3], info.height).checked_sub(y).filter(|h| *h > 0)?);
+    let config = RenderConfig { hide_comments: true, ..RenderConfig::default() };
+    let shot = PageRenderer::new(bytes_of(cos)?, config).render(RenderRequest { page, scale, tile: Some(Tile { x, y, w, h }), ..Default::default() });
+    if shot.error.is_some() {
+        return None;
+    }
+    let inner = |v: f32, from: u32| (v * scale - from as f32).round().max(0.0) as usize;
+    let found = crate::scan_ink::lift(
+        &shot.rgba,
+        shot.width as usize,
+        shot.height as usize,
+        [inner(word[0], x), inner(word[1], y), inner(word[2], x), inner(word[3], y)],
+    );
+    let Some(found) = found else { return Some(None) };
+    let [x0, y0, x1, y1] = found.area;
+    let (wide, high) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);
+    let png = |rgba: &[u8]| crate::export::encode_png(wide, high, rgba).ok().map(Arc::new);
+    let user = |px: usize, py: usize| {
+        let at = |v: usize, from: u32| (v as f64 + f64::from(from)) / f64::from(scale);
+        info.view_to_user_f64(at(px, x), at(py, y))
+    };
+    let (o, right, up) = (user(x0, y1), user(x1, y1), user(x0, y0));
+    let place = [right[0] - o[0], right[1] - o[1], up[0] - o[0], up[1] - o[1], o[0], o[1]];
+    Some(Some(crate::edit::LiftedPictures { ink: png(&found.ink)?, cover: png(&found.cover)?, place }))
+}
+
 /// The colours and type of invisible paragraph `b` on `page`, or `None` when the paragraph is
 /// visible text or the page can't be read.
 pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock, blocks: &[TextBlock]) -> Option<Scan> {
@@ -124,13 +178,7 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         return None;
     }
     let tile = Tile { x: tx0, y: ty0, w: tx1 - tx0, h: ty1 - ty0 };
-    // The working file as it is: written out only if the document holds unsaved changes, which
-    // it doesn't between edits (each one reopens the file it wrote).
-    let bytes = if cos.is_modified() {
-        Arc::new(pdfcraft_cos::write_incremental(cos, &pdfcraft_cos::SaveOptions::default()).ok()?)
-    } else {
-        cos.bytes().clone()
-    };
+    let bytes = bytes_of(cos)?;
     // The document's true colours, whatever the reading colours are set to.
     let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
     let shot = renderer.render(RenderRequest { page, scale, tile: Some(tile), ..Default::default() });

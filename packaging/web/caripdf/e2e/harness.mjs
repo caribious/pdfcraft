@@ -234,3 +234,15 @@ export function dark(img, [x0, y0, x1, y1]) {
   return n;
 }
 
+// How many pixels of a box are dark in one of `a` and, moved `by` page units, `b`, but not in both.
+export function unlike(a, b, [x0, y0, x1, y1], by) {
+  const lit = (img, x, y) => {
+    if (x < 0 || y < 0 || x >= img.w || y >= img.h) return false;
+    const i = (y * img.w + x) * img.d;
+    return (img.px[i] + img.px[i + 1] + img.px[i + 2]) / 3 < 110;
+  };
+  let n = 0;
+  for (let y = Math.floor(a.h - y1); y < Math.ceil(a.h - y0); y++)
+    for (let x = Math.floor(x0); x < Math.ceil(x1); x++) if (lit(a, x, y) !== lit(b, x + by[0], y - by[1])) n++;
+  return n;
+}

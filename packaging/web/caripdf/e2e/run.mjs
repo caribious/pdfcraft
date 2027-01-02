@@ -17,7 +17,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { HERE, OUT, CLI, APP, check, sleep, start, readPam, dark } from "./harness.mjs";
+import { HERE, OUT, CLI, APP, check, sleep, start, readPam, dark, unlike } from "./harness.mjs";
 
 const FIXTURE = join(HERE, "proefscan.pdf");
 
@@ -26,6 +26,8 @@ const FORM = { w: 420, h: 160, scale: 300 / 72 };
 const NAME_AT = [180, 116]; // inside "NORTHWIND TRADING COMPANY B.V."
 const HOLDER = [20.9, 110.5, 52.1, 122]; // the word "Holder" (above the rule at 108.5)
 const MOVE_DOWN = 50; // points
+const CITY = [119, 86, 202, 99]; // the word "SPRINGFIELD", which no step types in
+const CITY_BY = [25, -40]; // points
 
 async function main() {
   const { s, js, api, input, state, until, shot, step, ready, open, download, finish, base, logs } = await start(FIXTURE);
@@ -150,6 +152,15 @@ async function main() {
     await input("ui.drag", { from: a, to: b, steps: 20 }); await sleep(1500);
     check("the drag opens no field", !(await openField()));
   });
+
+  // 5b. A word nobody typed in moves as the scan shows it, not as typed text.
+  await step("move a scanned word", async () => {
+    const a = await at([(CITY[0] + CITY[2]) / 2, (CITY[1] + CITY[3]) / 2]);
+    const b = await at([(CITY[0] + CITY[2]) / 2 + CITY_BY[0], (CITY[1] + CITY[3]) / 2 + CITY_BY[1]]);
+    await input("ui.move", a); await sleep(400);
+    await input("ui.drag", { from: a, to: b, steps: 20 }); await sleep(1500);
+    check("the drag opens no field here either", !(await openField()));
+  });
   await shot("after-edits");
 
   // 6. Save and Save as
@@ -189,6 +200,19 @@ async function main() {
     check("nothing of Holder left where it was", ink(HOLDER) === 0, `${ink(HOLDER)} dark pixels`);
     check("Holder shows where it went", ink(moved) > 200, `${ink(moved)} dark pixels`);
     check("nothing of the old name after the new one", ink([215, 110.5, 340, 122]) === 0, `${ink([215, 110.5, 340, 122])} dark pixels`);
+    // The scanned word: gone from its place, and the same picture where it went.
+    const was = join(OUT, "scan.pam");
+    execFileSync(CLI, ["render", FIXTURE, "--page", "1", "--dpi", "72", "--out", was]);
+    const scan = readPam(was);
+    const word = CITY.map((v) => v * FORM.scale);
+    const pattern = dark(scan, word);
+    check("nothing of the scanned word left where it was", ink(CITY) === 0, `${ink(CITY)} dark pixels`);
+    let best = 1;
+    for (let dx = -12; dx <= 12; dx++) for (let dy = -12; dy <= 12; dy++) {
+      const by = [CITY_BY[0] * FORM.scale + dx, CITY_BY[1] * FORM.scale + dy].map(Math.round);
+      best = Math.min(best, unlike(scan, img, word, by) / pattern);
+    }
+    check("the scanned word is the same picture where it went", pattern > 1000 && best < 0.12, `${Math.round(best * 100)}% of ${pattern} dark pixels differ`);
     check("the table rule is whole", ink([10, 107.5, 410, 109.5]) > 1500, `${ink([10, 107.5, 410, 109.5])} dark pixels`);
   });
 

@@ -2930,7 +2930,9 @@ pub(crate) fn rewrite_styled_block(
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, baseline - (source.origin.baseline - source.rise()));
+            // Along a row a hair askew the baseline goes up or down with it.
+            let level = baseline + (x - anchor.origin.x) * anchor.slant();
+            let (ax, ay) = back.apply(x - source.origin.x, level - (source.origin.baseline - source.rise()));
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
