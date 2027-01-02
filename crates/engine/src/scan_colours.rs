@@ -16,22 +16,104 @@ const RING: f32 = 4.0;
 /// How far from the darkest pixel towards the paper (a share of the way) a stroke's core reaches.
 const CORE: f64 = 0.25;
 
-/// The paper and ink colours (RGB 0–1) of invisible paragraph `b` on `page`, or `None` when the
-/// paragraph is visible text or the page can't be read.
-pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock) -> Option<([f64; 3], [f64; 3])> {
+/// What the scan shows where a paragraph's words are.
+pub(crate) struct Scan {
+    /// The paper's and the ink's colour (RGB 0–1).
+    pub(crate) paper: [f64; 3],
+    pub(crate) ink: [f64; 3],
+    /// The type the words are printed in: with serifs or without, bold or not. `None` when the text
+    /// layer says it itself (one set in a standard face), or the scan doesn't tell.
+    pub(crate) face: Option<(pdfcraft_edit::Family, bool, bool)>,
+}
+
+/// Device pixels per point the type is read at: 300 dpi, where a serif's foot is still a few pixels.
+const TYPE_SCALE: f32 = 300.0 / 72.0;
+/// From this share of feet among the ends of the strokes, type has serifs. At 300 dpi serif pages
+/// measured 0.48-0.69 and sans ones up to 0.10; one line alone can be far off, so the lines round
+/// it count too, until there are [`ENOUGH_ENDS`].
+const SERIF_FROM: f64 = 0.3;
+const ENOUGH_ENDS: usize = 150;
+/// Fewer ends than this, and the scan doesn't tell.
+const LEAST_ENDS: usize = 16;
+/// How far from the paragraph (points) the lines may be that tell its type.
+const TYPE_REACH: f32 = 90.0;
+
+/// The box `rect` (user space) in view space (points, y down), when it has an area.
+fn view_box(info: &PageInfo, rect: [f64; 4]) -> Option<[f32; 4]> {
+    let corners =
+        [[rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]].map(|[x, y]| info.user_to_view(x as f32, y as f32));
+    let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[0]), z.max(c[0])));
+    let (y0, y1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[1]), z.max(c[1])));
+    let found = [x0, y0, x1, y1];
+    (found.iter().all(|v| v.is_finite()) && x1 > x0 && y1 > y0).then_some(found)
+}
+
+/// The type the one-row paragraph `b` is printed in, told from its strokes and, for serifs, those of
+/// the lines of `blocks` round it.
+fn face(
+    renderer: &mut PageRenderer,
+    info: &PageInfo,
+    page: usize,
+    b: &TextBlock,
+    blocks: &[TextBlock],
+) -> Option<(pdfcraft_edit::Family, bool, bool)> {
+    use pdfcraft_ocr::ink;
+    let word = view_box(info, b.rect)?;
+    let apart = |r: &[f32; 4]| (r[1] - word[3]).max(word[1] - r[3]).max(0.0);
+    let mut near: Vec<(f32, &str, [f32; 4])> = blocks
+        .iter()
+        .filter(|other| other.invisible && other.rows.len() == 1 && other.rect != b.rect)
+        .filter_map(|other| Some((other.text.as_str(), view_box(info, other.rect)?)))
+        .map(|(text, r)| (apart(&r), text, r))
+        .filter(|(d, ..)| *d <= TYPE_REACH)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let area = near.iter().fold(word, |a, (_, _, r)| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]);
+    let at = |v: f32, max: f32| (v * TYPE_SCALE).clamp(0.0, max * TYPE_SCALE);
+    let (x, y) = (at(area[0] - RING, info.width).floor() as u32, at(area[1] - RING, info.height).floor() as u32);
+    let (right, bottom) = (at(area[2] + RING, info.width).floor() as u32, at(area[3] + RING, info.height).floor() as u32);
+    let (w, h) = (right.checked_sub(x).filter(|w| *w > 0)?, bottom.checked_sub(y).filter(|h| *h > 0)?);
+    if w as f32 * h as f32 > MAX_PIXELS {
+        return None;
+    }
+    let shot = renderer.render(RenderRequest { page, scale: TYPE_SCALE, tile: Some(Tile { x, y, w, h }), ..Default::default() });
+    let image = pdfcraft_ocr::OcrImage::new(shot.width, shot.height, shot.rgba.to_vec()).ok().filter(|_| shot.error.is_none())?;
+    let measure = |r: [f32; 4]| {
+        let (x, y) = (x as f32, y as f32);
+        ink::measure(&image, [r[0] * TYPE_SCALE - x, r[1] * TYPE_SCALE - y, r[2] * TYPE_SCALE - x, r[3] * TYPE_SCALE - y])
+    };
+    let own = measure(word)?;
+    let bold = ink::is_bold(b.text.trim(), &own);
+    // A bold stroke is about as wide as its foot, so bold lines tell little: they only count where
+    // no others do. A bold heading follows the text round it.
+    let (mut regular, mut heavy) = ((0, 0), (0, 0));
+    let lines = std::iter::once((b.text.as_str(), word)).chain(near.iter().map(|(_, text, r)| (*text, *r)));
+    for (text, r) in lines {
+        if regular.0 + regular.1 >= ENOUGH_ENDS {
+            break;
+        }
+        if let Some(found) = measure(r) {
+            let (feet, plain) = ink::stroke_ends(&image, &found);
+            let count = if ink::is_bold(text.trim(), &found) { &mut heavy } else { &mut regular };
+            *count = (count.0 + feet, count.1 + plain);
+        }
+    }
+    let (feet, plain) = if regular.0 + regular.1 >= LEAST_ENDS { regular } else { heavy };
+    let ends = feet + plain;
+    let serif = ends >= LEAST_ENDS && feet as f64 >= ends as f64 * SERIF_FROM;
+    let family = if serif { pdfcraft_edit::Family::Times } else { pdfcraft_edit::Family::Helvetica };
+    Some((family, bold, false))
+}
+
+/// The colours and type of invisible paragraph `b` on `page`, or `None` when the paragraph is
+/// visible text or the page can't be read.
+pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock, blocks: &[TextBlock]) -> Option<Scan> {
     if !b.invisible {
         return None;
     }
     // The word's box in view space (points, y down).
-    let corners = [[b.rect[0], b.rect[1]], [b.rect[2], b.rect[1]], [b.rect[0], b.rect[3]], [b.rect[2], b.rect[3]]]
-        .map(|[x, y]| info.user_to_view(x as f32, y as f32));
-    let (x0, x1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[0]), z.max(c[0])));
-    let (y0, y1) = corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(a, z), c| (a.min(c[1]), z.max(c[1])));
-    let word = [x0, y0, x1, y1];
+    let [x0, y0, x1, y1] = view_box(info, b.rect)?;
     let area = [x0 - RING, y0 - RING, x1 + RING, y1 + RING];
-    if word.iter().any(|v| !v.is_finite()) || x1 <= x0 || y1 <= y0 {
-        return None;
-    }
     let pixels = (area[2] - area[0]) * (area[3] - area[1]) * SCALE * SCALE;
     let scale = if pixels > MAX_PIXELS { SCALE * (MAX_PIXELS / pixels).sqrt() } else { SCALE };
     let (page_w, page_h) = (info.width * scale, info.height * scale);
@@ -50,7 +132,8 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         cos.bytes().clone()
     };
     // The document's true colours, whatever the reading colours are set to.
-    let shot = PageRenderer::new(bytes, RenderConfig::default()).render(RenderRequest { page, scale, tile: Some(tile), ..Default::default() });
+    let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
+    let shot = renderer.render(RenderRequest { page, scale, tile: Some(tile), ..Default::default() });
     if shot.error.is_some() {
         return None;
     }
@@ -87,5 +170,7 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         sum.map(|v| v / core.len() as f64)
     };
     let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
-    Some((paper, ink))
+    let standard = ["Helvetica", "Times", "Courier"].iter().any(|name| b.base_font.starts_with(name));
+    let face = if standard || b.rows.len() != 1 { None } else { face(&mut renderer, info, page, b, blocks) };
+    Some(Scan { paper, ink, face })
 }

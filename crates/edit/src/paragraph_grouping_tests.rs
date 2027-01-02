@@ -787,6 +787,84 @@ fn a_bullet_fitted_to_its_place_stays_with_the_rows_under_it() {
     }
 }
 
+/// A design's title is drawn over its own shadow, in another colour. An edit took the shadow away
+/// with the old text and drew the new text without one. A white copy right under the text, which a
+/// printer driver leaves, is no shadow.
+#[test]
+fn a_shadow_goes_along_with_its_text() {
+    let page = |x: f64, y: f64| {
+        format!(
+            "0.5 g BT /F1 40 Tf {x} {y} Td (Sail on) Tj 0 -44 Td (the waves) Tj ET 1 0 0 rg BT /F1 40 Tf 72 700 Td (Sail on) Tj 0 -44 Td (the waves) Tj ET"
+        )
+    };
+    let drawn = |doc: &Document, color: [f64; 3]| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        let mut found: Vec<_> = lines.into_iter().filter(|l| l.color == color).map(|l| (l.text, l.rect.map(f64::round))).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let (grey, red) = ([0.5; 3], [1.0, 0.0, 0.0]);
+    let mut doc = multi_stream_page(&[&page(74.0, 698.0)]);
+    for (from, to) in [("Sail", "Row"), ("waves", "sea")] {
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let (index, block) = blocks.iter().enumerate().find(|(_, b)| b.color == red).unwrap();
+        text::replace_block(&mut doc, 0, index, &block.editor_text.replacen(from, to, 1)).unwrap();
+        let (under, over) = (drawn(&doc, grey), drawn(&doc, red));
+        assert!(over.iter().any(|(text, _)| text.contains(to)), "{over:?}");
+        let moved: Vec<_> = over.iter().map(|(text, r)| (text.clone(), [r[0] + 2.0, r[1] - 2.0, r[2] + 2.0, r[3] - 2.0])).collect();
+        assert_eq!(under, moved, "{from}");
+    }
+    let mut doc = multi_stream_page(&[&page(72.0, 700.0)]);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let (index, block) = blocks.iter().enumerate().find(|(_, b)| b.color == red).unwrap();
+    text::replace_block(&mut doc, 0, index, &block.editor_text.replacen("Sail", "Row", 1)).unwrap();
+    assert!(drawn(&doc, grey).iter().all(|(text, _)| text == "the waves"), "{:?}", drawn(&doc, grey));
+}
+
+/// A word typed over another keeps that word's look. It took the look of the word before it.
+#[test]
+fn a_word_typed_over_another_keeps_its_own_colour() {
+    let content = "BT /F1 12 Tf 72 700 Td 1 0 0 rg (Unit B ) Tj 0 g (number ) Tj 0 0 1 rg (1207) Tj ET";
+    for (from, to) in [("number", "rebmun"), ("number", "nr"), ("number", "number of")] {
+        let mut doc = multi_stream_page(&[content]);
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen(from, to, 1);
+        text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        let black: String = text::text_lines(&doc, 0).unwrap().into_iter().filter(|l| l.color == [0.0; 3]).map(|l| l.text).collect();
+        assert_eq!(black.trim(), to);
+    }
+}
+
+/// A row that sticks out of the paragraph's box by a hair (here the widest one, whose second run
+/// starts a little before the first one's end) is measured too wide for it. An edit of another row wrapped its last word.
+#[test]
+fn a_row_the_edit_leaves_alone_does_not_wrap() {
+    let content = "BT /F1 12 Tf 72 700 Td (Dear John,) Tj 0 -14 Td (October:) Tj 0.2 g 45 0 Td ( the month they revised again) Tj 0 g -45 -14 Td (and so on) Tj ET BT /F1 12 Tf 284.7 686 Td (Beside it) Tj ET";
+    let mut doc = multi_stream_page(&[content]);
+    let rows = |doc: &Document| {
+        let mut rows: Vec<_> = text::text_lines(doc, 0).unwrap().into_iter().map(|l| (l.rect[1].round(), l.text.trim().to_string())).collect();
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        rows
+    };
+    let before = rows(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("John", "Jane", 1);
+    text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+    assert_eq!(rows(&doc).get(1..), before.get(1..));
+}
+
+/// A statement of one entry: a long amount leaves little more than a space before it, and one row
+/// makes no column by itself. The headings over it tell the two cells apart. Without them it is a
+/// line of text.
+#[test]
+fn one_row_under_headings_is_told_apart_like_a_column() {
+    let row = "BT /F1 12 Tf 72 680 Td (Transfer) Tj ET BT /F1 12 Tf 130 680 Td (-204.517,36) Tj ET";
+    let end = 130.0 + pdfcraft_fonts::Std14::Helvetica.text_width("-204.517,36", 12.0);
+    let from = end - pdfcraft_fonts::Std14::Helvetica.text_width("Amount", 12.0);
+    let headed = format!("BT /F1 12 Tf 72 720 Td (Type) Tj ET BT /F1 12 Tf {from:.3} 720 Td (Amount) Tj ET {row}");
+    let texts = |content: &str| text::text_blocks(&multi_stream_page(&[content]), 0).unwrap().into_iter().map(|b| b.text).collect::<Vec<_>>();
+    assert!(texts(&headed).contains(&"-204.517,36".to_string()), "{:?}", texts(&headed));
+    assert_eq!(texts(row), ["Transfer -204.517,36"]);
+}
+
 /// A word more made a paragraph a row longer, written over the one under it.
 #[test]
 fn a_paragraph_that_grows_stays_off_the_text_under_it() {

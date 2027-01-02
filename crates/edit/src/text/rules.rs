@@ -129,6 +129,8 @@ struct Gap {
     edges: [Option<i64>; 4],
     /// Where the text after it ends, when that is no amount: a heading ends where the amounts under it do.
     heads: Option<i64>,
+    /// Where the text before it starts.
+    from: i64,
     row: i64,
     wide: bool,
 }
@@ -139,6 +141,7 @@ struct Gap {
 pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
     let mut gaps: Vec<Gap> = Vec::new();
+    let mut edges = CellEdges::default();
     // The cells of the row so far, and the row's direction and offset across.
     let mut cells: Vec<Cell> = Vec::new();
     let mut line: Option<((f64, f64), f64, f64)> = None;
@@ -163,7 +166,7 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
             .map(|cell| start - cell.end)
             .filter(|gap| *gap > -height);
         if gap.is_none() {
-            row_gaps(&cells, line, &mut gaps);
+            row_gaps(&cells, line, &mut gaps, &mut edges);
             cells.clear();
         }
         match (gap, cells.last_mut()) {
@@ -178,7 +181,7 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
         }
         line = Some((dir, across, height));
     }
-    row_gaps(&cells, line, &mut gaps);
+    row_gaps(&cells, line, &mut gaps, &mut edges);
 
     // The rows each edge is on, and how many of them have a wide gap there. Its neighbours are
     // counted in: 100.1 and 100.15 are one edge.
@@ -197,14 +200,48 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
             on.len() >= MIN_COLUMN_ROWS && wide.saturating_mul(2) > on.len()
         })
     };
-    gaps.iter().filter(|gap| stands(gap)).map(|gap| gap.before).collect()
+    // One row is enough where both its cells keep to a heading: an amount that ends where one does,
+    // after text that starts where one does.
+    let under_headings = |gap: &Gap| {
+        let amount = gap.edges.get(AMOUNTS_END).copied().flatten();
+        gap.wide && amount.is_some_and(|end| edges.ends.elsewhere(end, gap.row) && edges.starts.elsewhere(gap.from, gap.row))
+    };
+    gaps.iter().filter(|gap| stands(gap) || under_headings(gap)).map(|gap| gap.before).collect()
 }
 
-/// Adds the gaps between the `cells` of one row, whose offset across and height `line` has.
-fn row_gaps(cells: &[Cell], line: Option<((f64, f64), f64, f64)>, gaps: &mut Vec<Gap>) {
+/// The rows something is at, by quarter point along them: the first and the last one.
+#[derive(Default)]
+struct Edges(HashMap<i64, (i64, i64)>);
+
+impl Edges {
+    fn add(&mut self, edge: i64, row: i64) {
+        let rows = self.0.entry(edge).or_insert((row, row));
+        *rows = (rows.0.min(row), rows.1.max(row));
+    }
+
+    /// Whether a row other than `row` has something at `edge`, give or take a quarter point.
+    fn elsewhere(&self, edge: i64, row: i64) -> bool {
+        [edge.saturating_sub(1), edge, edge.saturating_add(1)].iter().filter_map(|near| self.0.get(near)).any(|rows| *rows != (row, row))
+    }
+}
+
+/// Where the cells of the page start and end.
+#[derive(Default)]
+struct CellEdges {
+    starts: Edges,
+    ends: Edges,
+}
+
+/// Adds the gaps between the `cells` of one row, whose offset across and height `line` has, and
+/// where its cells start and end.
+fn row_gaps(cells: &[Cell], line: Option<((f64, f64), f64, f64)>, gaps: &mut Vec<Gap>, edges: &mut CellEdges) {
     let Some((_, across, height)) = line else { return };
     // Quarter points: a producer rounds its positions, and a column's edge is the same on each row.
     let edge = |v: f64| (v * 4.0).round() as i64;
+    for cell in cells {
+        edges.starts.add(edge(cell.start), edge(across));
+        edges.ends.add(edge(cell.end), edge(across));
+    }
     let amount = |cell: &Cell| super::rewrite::is_amount(&cell.text);
     for (at, (left, right)) in cells.iter().zip(cells.iter().skip(1)).enumerate() {
         let marker = left.text.trim();
@@ -219,6 +256,7 @@ fn row_gaps(cells: &[Cell], line: Option<((f64, f64), f64, f64)>, gaps: &mut Vec
             before: right.first,
             edges: [Some(edge(left.end)), Some(edge(right.start)), amount(right).then(|| edge(right.end)), amount(left).then(|| edge(left.start))],
             heads: (!amount(right)).then(|| edge(right.end)),
+            from: edge(left.start),
             row: edge(across),
             // Two numbers side by side are two columns with less between them, too.
             wide: right.start - left.end >= height * MIN_COLUMN_GAP || (amount(left) && amount(right)),

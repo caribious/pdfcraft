@@ -216,12 +216,15 @@ fn backtrack(trace: &[Vec<isize>], n: isize, m: isize, max: isize) -> Vec<Step> 
 }
 
 /// `old`, at char `at` of the source, became `new`: characters kept at either end keep their
-/// runs, and the rest inherit the run just before the change (or the first one it replaces).
+/// runs, and the rest inherit the run of the first character they replace, or, when they replace
+/// none, the run just before them.
 fn replaced(original: &[usize], at: usize, old: &[char], new: &[char], out: &mut Vec<usize>) {
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     let suffix = old.iter().rev().zip(new.iter().rev()).take(old.len().min(new.len()).saturating_sub(prefix)).take_while(|(a, b)| a == b).count();
     let start = at.saturating_add(prefix);
-    let inherited = start.checked_sub(1).and_then(|i| original.get(i)).or_else(|| original.get(start)).copied().unwrap_or(0);
+    let replaces = prefix.saturating_add(suffix) < old.len();
+    let first = if replaces { original.get(start) } else { None };
+    let inherited = first.or_else(|| start.checked_sub(1).and_then(|i| original.get(i))).or_else(|| original.get(start)).copied().unwrap_or(0);
     for i in 0..new.len() {
         let source = if i < prefix {
             original.get(at.saturating_add(i)).copied()

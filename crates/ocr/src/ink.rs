@@ -223,7 +223,14 @@ fn runs(g: &Grid<'_>, y: i64, x0: i64, x1: i64) -> Vec<(i64, i64)> {
 /// of an O or a U, a bar like an E's or an L's whose stem stands at one end) tell nothing and are
 /// left out. Too few ends to tell is sans, the layer's face until now.
 pub fn is_serif(image: &OcrImage, ink: &Ink) -> bool {
-    let Some(g) = Grid::of(image, ink.rect) else { return false };
+    let (feet, plain) = stroke_ends(image, ink);
+    feet >= 2 && feet as f64 >= (feet + plain) as f64 * SERIF_SHARE
+}
+
+/// How many of the strokes that end at the bottom of the word whose ink is `ink` widen into a foot,
+/// and how many end as wide as they run ([`is_serif`]).
+pub fn stroke_ends(image: &OcrImage, ink: &Ink) -> (usize, usize) {
+    let Some(g) = Grid::of(image, ink.rect) else { return (0, 0) };
     let stroke = f64::from(ink.stroke.max(1.0));
     // How far above an end the stroke is measured: past a foot and the curve that joins it.
     let ups = [2.5, 3.5, 4.5].map(|n| (stroke * n).round().max(2.0) as i64);
@@ -259,7 +266,7 @@ pub fn is_serif(image: &OcrImage, ink: &Ink) -> bool {
             }
         }
     }
-    feet >= 2 && feet as f64 >= (feet + plain) as f64 * SERIF_SHARE
+    (feet, plain)
 }
 
 /// The space (em) set between `text`'s letters for its ink to be as wide as `ink` when it is set

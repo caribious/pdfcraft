@@ -344,3 +344,75 @@ fn a_scanned_word_still_moves_after_another_was_replaced() {
     let new = [old[0] + offset[0], old[1] + offset[1], old[2] + offset[0], old[3] + offset[1]];
     assert!(dark(&after, new) > ink_before / 3, "Holder shows where it was moved to");
 }
+
+/// A page of `lines` in `face`, the first in `bold`, scanned, with the text layer another scanner makes: invisible text
+/// in a font without letters, which says nothing of the type on the page.
+fn foreign_scan(face: &str, bold: &str, lines: &[&str]) -> Vec<u8> {
+    let pdf = |objects: &[Vec<u8>]| {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend(body);
+            pdf.extend(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        offsets.iter().for_each(|at| pdf.extend(format!("{at:010} 00000 n \n").as_bytes()));
+        pdf.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+        pdf
+    };
+    let text = |mode: u32| {
+        let rows = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| format!("BT {mode} Tr /{} 12 Tf 20 {} Td ({line}) Tj ET\n", if i == 0 { "B" } else { "F" }, 130 - 18 * i));
+        rows.collect::<String>()
+    };
+    let objects = |content: Vec<u8>, fonts: [&str; 2], image: Option<Vec<u8>>| {
+        let picture = if image.is_some() { "/XObject << /I 7 0 R >>" } else { "" };
+        let mut all = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Contents 4 0 R /Resources << /Font << /F 5 0 R /B 6 0 R >> {picture} >> >>"
+            )
+            .into_bytes(),
+            [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), &content, b"\nendstream"].concat(),
+        ];
+        all.extend(fonts.map(|font| format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>").into_bytes()));
+        all.extend(image);
+        all
+    };
+    let drawn = PageRenderer::new(std::sync::Arc::new(pdf(&objects(text(0).into_bytes(), [face, bold], None))), Default::default())
+        .render(RenderRequest { page: 0, scale: SCALE as f32, ..Default::default() });
+    assert!(drawn.error.is_none(), "{:?}", drawn.error);
+    let grey: Vec<u8> = scanned_look(drawn.width, drawn.height, &drawn.rgba).chunks(4).map(|p| p[0]).collect();
+    let (w, h, len) = (drawn.width, drawn.height, grey.len());
+    let dict =
+        format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {len} >>\nstream\n");
+    let image = [dict.as_bytes(), &grey, b"\nendstream"].concat();
+    let layer = format!("q {W} 0 0 {H} 0 0 cm /I Do Q\n{}", text(3));
+    pdf(&objects(layer.into_bytes(), ["GlyphLessFont"; 2], Some(image)))
+}
+
+/// A word changed on a page another scanner read is set in the type the page is printed in: with
+/// serifs or without, and bold on a bold line. It came out in Helvetica, whatever the page had.
+#[test]
+fn a_word_on_a_foreign_scan_keeps_the_type_of_the_page() {
+    let lines = ["Report of the meeting in the main building", "Present are the chairman and the minister", "After that the hall is opened", "tegen"];
+    for (face, bold) in [("Times-Roman", "Times-Bold"), ("Helvetica", "Helvetica-Bold")] {
+        // The last line alone has too few letters to tell, and a bold one tells little: the others do.
+        for (from, to, want) in [("meeting", "session", bold), ("chairman", "director", face), ("tegen", "naast", face)] {
+            let mut s = Session::new();
+            let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan(face, bold, &lines)), None).unwrap();
+            let blocks = s.get(id).unwrap().text_blocks(0);
+            let (block, text) =
+                blocks.iter().enumerate().find(|(_, b)| b.text.contains(from)).map(|(i, b)| (i, b.editor_text.replace(from, to))).unwrap();
+            s.apply(id, Edit::EditTextBlock { page: 0, block, text, style: Default::default() }).unwrap();
+            let fonts: Vec<_> = s.get(id).unwrap().text_lines(0).into_iter().filter(|l| l.text.contains(to)).map(|l| l.base_font).collect();
+            assert_eq!(fonts, [want], "{face}: {from}");
+        }
+    }
+}

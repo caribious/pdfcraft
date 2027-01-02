@@ -349,6 +349,62 @@ pub(crate) fn struck_again(ops: &mut Vec<Op>, shifts: &[f64], ctm: [f64; 6]) {
     }
 }
 
+/// A shadow: the text drawn once more under itself, a little aside and in another colour.
+pub(crate) struct Shadow {
+    shift: [f64; 2],
+    fill: Vec<Op>,
+    /// Its opacity and what else it is painted with, from where the text is drawn.
+    paint: Vec<Op>,
+}
+
+/// The shadow every one of `members` has, the same for all; none when one has no such copy.
+pub(crate) fn shadow_of(lines: &[TextLine], members: &[&TextLine]) -> Option<Shadow> {
+    let under = |member: &TextLine| {
+        let em = member.shown_size();
+        lines.iter().filter(|line| line.ops != member.ops && drawn_at(line) < drawn_at(member)).find_map(|line| {
+            let [x, y, right, top] = std::array::from_fn(|i| line.rect[i] - member.rect[i]);
+            let aside = (0.03 * em..0.25 * em).contains(&x.hypot(y)) && (x - right).abs() < 0.01 * em && (y - top).abs() < 0.01 * em;
+            let shows = line.origin.state.render_mode == 0 && member.origin.state.render_mode == 0 && line.color != member.color;
+            (aside && shows && line.upright() && member.upright() && drawn_again(line, member)).then(|| ([x, y], line))
+        })
+    };
+    let mut members = members.iter().filter(|member| !member.text.trim().is_empty());
+    let first = members.next()?;
+    let (shift, line) = under(first)?;
+    let same = |([x, y], other): ([f64; 2], &TextLine)| {
+        (x - shift[0]).hypot(y - shift[1]) < 0.1 && other.origin.state.fill == line.origin.state.fill && !line.origin.state.fill.is_empty()
+    };
+    members.all(|member| under(member).is_some_and(same)).then(|| Shadow {
+        shift,
+        fill: line.origin.state.fill.clone(),
+        paint: line.origin.state.paint_ops(&first.origin.bt_state, first.origin.ctm),
+    })
+}
+
+/// `ops`, which draw text in the space whose CTM is `ctm`, over their `shadow`.
+pub(crate) fn shadowed(ops: &mut Vec<Op>, shadow: Option<Shadow>, ctm: [f64; 6]) {
+    let Some(Shadow { shift: [dx, dy], fill, paint }) = shadow else { return };
+    let Some(back) = Matrix([ctm[0], ctm[1], ctm[2], ctm[3], 0.0, 0.0]).invert() else { return };
+    let (x, y) = back.apply(dx, dy);
+    if !(x.is_finite() && y.is_finite()) {
+        return;
+    }
+    let n = pdfcraft_content::num;
+    let mut under = vec![Op::new("q", vec![]), Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(x), n(y)])];
+    under.extend(paint);
+    under.extend(fill.iter().cloned());
+    for op in ops.iter() {
+        match op.op.as_slice() {
+            b"rg" | b"g" | b"k" | b"sc" | b"scn" => under.extend(fill.iter().cloned()),
+            b"cs" | b"gs" | b"BMC" | b"BDC" | b"EMC" => {}
+            _ => under.push(op.clone()),
+        }
+    }
+    under.push(Op::new("Q", vec![]));
+    under.append(ops);
+    *ops = under;
+}
+
 /// Where in the content `line` is drawn: a later operator paints over an earlier one.
 pub(crate) fn drawn_at(line: &TextLine) -> usize {
     line.ops.iter().copied().max().unwrap_or(0)
@@ -1623,6 +1679,7 @@ fn lay_out_block(
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
     struck_again(&mut block_ops, &struck_beside(&lines, &lines_of(&b, &lines), style), emit.ctm);
+    shadowed(&mut block_ops, shadow_of(&lines, &lines_of(&b, &lines)), emit.ctm);
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

@@ -1055,6 +1055,7 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: f64,
+    intact: &[std::ops::Range<usize>],
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
@@ -1108,7 +1109,8 @@ fn wrap_styled_rows(
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 {
+        let fixed = || intact.iter().any(|range| range.contains(&at));
+        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 && !fixed() {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -1981,6 +1983,22 @@ impl<'a> RowSpacing<'a> {
     }
 }
 
+/// The rows of the draft (ranges of its characters) that are a source row as it was. They fitted
+/// the page, so none of them wraps, whatever its text measures.
+fn intact_rows(block: &TextBlock, draft: &str) -> Vec<std::ops::Range<usize>> {
+    let old: Vec<char> = block.editor_text.chars().collect();
+    let new: Vec<char> = draft.chars().collect();
+    let origins = Origins::new(&old, &new);
+    let text =
+        |chars: &[char], r: std::ops::Range<usize>| r.start..if r.end > r.start && chars.get(r.end - 1) == Some(&'\n') { r.end - 1 } else { r.end };
+    let source: Vec<_> = line_ranges(&old).into_iter().map(|r| text(&old, r)).collect();
+    let whole = |row: &std::ops::Range<usize>| {
+        let from = origins.of(row.start);
+        source.iter().any(|s| Some(s.start) == from && s.len() == row.len() && row.clone().zip(s.clone()).all(|(i, j)| origins.of(i) == Some(j)))
+    };
+    line_ranges(&new).into_iter().map(|r| text(&new, r)).filter(|row| !row.is_empty() && whole(row)).collect()
+}
+
 /// For each output row (a range of the draft's characters), whether it is exactly the source row
 /// at the same position: the same characters, none of them inserted or changed by the edit.
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
@@ -2700,7 +2718,9 @@ pub(crate) fn rewrite_styled_block(
     let inked = chars.get(..inked).unwrap_or_default();
     // Text with breaks in it has no width on one row, and no font shows a break.
     let one_row = if inked.iter().any(|c| row_break(c.0)) { 0.0 } else { measure(inked)? };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
+    let plain = BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), ..style.clone() } == BlockStyle::default();
+    let intact = if plain { intact_rows(block, draft) } else { Vec::new() };
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, &intact, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, &gap_lines)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2708,7 +2728,6 @@ pub(crate) fn rewrite_styled_block(
     // A row the edit doesn't reach keeps its source operators, so its kerning, TJ word gaps and
     // glyph widths stay exactly as they were instead of being rebuilt from the text state. A row
     // aligned on its own is reached; the rows around it are not.
-    let plain = BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), ..style.clone() } == BlockStyle::default();
     let mut kept = if plain {
         untouched_rows(block, draft, &row_ranges)
             .into_iter()
@@ -2923,6 +2942,7 @@ pub(crate) fn rewrite_styled_block(
     let rewritten: Vec<&TextLine> =
         source_block.rows.iter().flatten().filter_map(|i| source_lines.get(*i)).filter(|line| line.ops.iter().any(|op| drop.contains(op))).collect();
     crate::text::struck_again(&mut block_ops, &crate::text::struck_beside(source_lines, &rewritten, style), o.ctm);
+    crate::text::shadowed(&mut block_ops, crate::text::shadow_of(source_lines, &rewritten), o.ctm);
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops());
     if split {

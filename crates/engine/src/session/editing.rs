@@ -19,17 +19,23 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             // Only invisible text is sampled; the blocks are usually cached from opening it.
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
-                && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) =
-                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b)).flatten()
+                && let Ok(blocks) = editor.text_blocks(page)
+                && let Some(b) = blocks.get(block).filter(|b| b.invisible).cloned()
+                && let Some(scan) =
+                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b, &blocks))
+                        .flatten()
             {
-                style.cover = Some(paper);
-                style.color = style.color.or(Some(ink));
+                style.cover = Some(scan.paper);
+                style.color = style.color.or(Some(scan.ink));
                 // A text edit alone leaves the words it doesn't change as the scan shows them.
                 style.changed_words_only = plain;
                 // Nothing to redraw: leave undo history and the dirty flag alone.
                 if plain && b.same_words(&text) {
                     return None;
+                }
+                // A text layer without letters of its own (most scanners') says nothing of the type.
+                if style.family.is_none() && style.resource.is_none() && style.ranges.is_empty() && style.bold.is_none() {
+                    style.family = scan.face;
                 }
             }
             Edit::EditTextBlock { page, block, text, style }
@@ -45,10 +51,11 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 .filter(|o| o.kind == ObjectKind::Text)
                 .filter_map(|o| {
                     let b = blocks.as_ref()?.get(o.index).filter(|b| b.invisible)?.clone();
-                    let (paper, ink) =
-                        crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info?, page, &b))
-                            .flatten()?;
-                    let style = pdfcraft_edit::BlockStyle { cover: Some(paper), color: Some(ink), ..Default::default() };
+                    let scan = crate::doc_state::guard_logged("sampling the scan colours", || {
+                        scan_colours::sample(&editor.cos, info?, page, &b, blocks.as_ref()?)
+                    })
+                    .flatten()?;
+                    let style = pdfcraft_edit::BlockStyle { cover: Some(scan.paper), color: Some(scan.ink), family: scan.face, ..Default::default() };
                     Some(Edit::EditTextBlock { page, block: o.index, text: b.text.clone(), style })
                 })
                 .collect();
