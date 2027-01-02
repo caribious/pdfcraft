@@ -1508,3 +1508,27 @@ fn a_list_item_in_the_middle_of_the_page_is_not_centred() {
     // A heading with its number a space before it can well be.
     assert!(centred("BT /F1 12 Tf 245 700 Td (1. Crews and sailing) Tj ET"));
 }
+
+/// Adobe Scan flushes a page's content and leaves out the last block and the checksum: nothing of it is
+/// missing, and its words can be selected and moved as they could be edited.
+#[test]
+fn objects_on_a_page_whose_content_was_only_flushed_can_be_moved() {
+    let content = b"BT 3 Tr /F1 12 Tf 72 700 Td (Crew and galley) Tj ET";
+    let len = content.len() as u16;
+    let mut raw = vec![0x78, 0x01, 0x00];
+    raw.extend(len.to_le_bytes());
+    raw.extend((!len).to_le_bytes());
+    raw.extend(content);
+    raw.extend([0x00, 0x00, 0x00, 0xff, 0xff]);
+    let mut doc = text_page("");
+    let mut dict = Dict::new();
+    dict.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(dict, raw)));
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(stream))).unwrap();
+    let left = |doc: &Document| text::text_blocks(doc, 0).unwrap()[0].rect[0];
+    let (before, objects) = (left(&doc), crate::editable_objects(&doc, 0).unwrap());
+    assert_eq!(objects.len(), 1);
+    crate::move_objects(&mut doc, 0, &[objects[0].target], [30.0, 0.0]).unwrap();
+    assert!((left(&doc) - before - 30.0).abs() < 0.01);
+}

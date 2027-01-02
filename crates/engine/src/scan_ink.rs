@@ -248,6 +248,55 @@ fn grown(mask: &[bool], w: usize, h: usize, by: usize) -> Vec<bool> {
     out
 }
 
+/// `word` moved onto the line of ink it is mostly over. The text some scanning apps put on a page lies
+/// beside what it reads, by half a line or more: cut out where the box is, two lines would each lose half
+/// their letters. Only where ink crosses the top or bottom of the box, and the line stands clear between
+/// two bands of paper and is about as tall as the box; else the box stays.
+fn onto_line(px: &Pixels, word: Box4) -> Box4 {
+    let [x0, y0, x1, y1] = word;
+    // A page scanned on its side has lines that run down it.
+    let down = y1 - y0 >= (x1 - x0) * 2;
+    if !down && x1 - x0 < y1 - y0 {
+        return word;
+    }
+    let ((from, to), (start, end), lines) = if down { ((x0, x1), (y0, y1), px.w) } else { ((y0, y1), (x0, x1), px.h) };
+    let (wide, tall) = (end - start, to - from);
+    let index = |line: usize, at: usize| if down { at * px.w + line } else { line * px.w + at };
+    let rows: Vec<usize> = (0..lines).map(|line| (start..end).filter(|at| px.at(index(line, *at)).1 > INK).count()).collect();
+    let row = |line: usize| rows.get(line).copied().unwrap_or(0);
+    // A rule is none of the letters; a few dark specks make no line.
+    let has = |line: usize| row(line) > wide / 100 && row(line) * 10 < wide * 9;
+    let inner = tall / 8;
+    if !has(from + inner) && !has(to - 1 - inner) {
+        return word;
+    }
+    let mut best: Option<(usize, usize, usize)> = None;
+    let mut line = 0;
+    while line < lines {
+        if !has(line) {
+            line += 1;
+            continue;
+        }
+        let first = line;
+        while line < lines && has(line) {
+            line += 1;
+        }
+        let over = line.min(to).saturating_sub(first.max(from));
+        let whole = first > 0 && line < lines && (line - first) * 3 >= tall && (line - first) * 2 <= tall * 3;
+        if over > 0 && best.is_none_or(|(most, ..)| over > most) {
+            best = Some((over, if whole { first } else { from }, if whole { line } else { to }));
+        }
+    }
+    match best {
+        // As it was where the line is in the box already.
+        Some((_, first, last)) if first < from || last > to => {
+            let (first, last) = (first.saturating_sub(1), (last + 1).min(lines));
+            if down { [first, y0, last, y1] } else { [x0, first, x1, last] }
+        }
+        _ => word,
+    }
+}
+
 /// Lift the ink of the word at `word` off `rgba` (`w` × `h` opaque pixels, with some of the page
 /// round the word). `None` when no ink shows there.
 pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted> {
@@ -260,6 +309,7 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     let away: Vec<[f32; 3]> = rgb.iter().map(|c| [paper[0] - c[0], paper[1] - c[1], paper[2] - c[2]]).collect();
     let depth: Vec<f32> = away.iter().map(|v| v.iter().fold(0.0f32, |m, d| m.max(d.abs()))).collect();
     let mut px = Pixels { w, h, rgb, away, depth };
+    let word = onto_line(&px, word);
     let tall = word[3] - word[1];
 
     let (main, second) = inks(&px, word)?;
@@ -363,8 +413,14 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     for i in (0..hole.len()).filter(|i| flag(&hole, *i) || flag(&retinted, *i)) {
         (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w + 1), y1.max(i / w + 1));
     }
-    let mut closed =
-        close(&px, &hole, &under, second.map(|second| if main.dark > second.dark { (main.dark + second.dark) / 2.0 } else { f32::MAX }), paper);
+    let mut closed = close(
+        &px,
+        &hole,
+        &under,
+        second.map(|second| if main.dark > second.dark { (main.dark + second.dark) / 2.0 } else { f32::MAX }),
+        paper,
+        (&ruled, tall / 3),
+    );
     for (i, c) in closed.iter_mut().enumerate().filter(|(i, _)| flag(&retinted, *i)) {
         *c = px.rgb.get(i).copied();
     }
@@ -430,8 +486,9 @@ fn carried_on(px: &Pixels, hole: &[bool], i: usize, darkest: f32) -> Option<[f32
 
 /// What shows in `hole` once the ink is gone: the paper as it is round there, or, between two sides of
 /// other ink (a rule), that ink. Where another ink lies under the word, whose pixels are no darker than
-/// `near`, each pixel is what the other ink does there ([`carried_on`]).
-fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [f32; 3]) -> Vec<Option<[f32; 3]>> {
+/// `near`, each pixel is what the other ink does there ([`carried_on`]). `rule` is where the rules are,
+/// and how far apart two sides that are none can be: what is left of two letters is no rule between them.
+fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [f32; 3], rule: (&[bool], usize)) -> Vec<Option<[f32; 3]>> {
     let (w, h) = (px.w, px.h);
     // For each pixel, the nearest one that stays: before and after it, along the row and the column.
     let mut sides: [Vec<Option<usize>>; 4] = std::array::from_fn(|_| vec![None; hole.len()]);
@@ -477,6 +534,7 @@ fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [
             };
             let inked = |s: Option<usize>| s.filter(|s| px.at(*s).1 > INK);
             let across = [(side[0], side[1]), (side[2], side[3])].into_iter().filter_map(|(a, b)| Some((inked(a)?, inked(b)?)));
+            let across = across.filter(|(a, b)| apart(*a, *b) <= rule.1 || (flag(rule.0, *a) && flag(rule.0, *b)));
             let closest = across.min_by_key(|(a, b)| apart(*a, i) + apart(*b, i));
             let filled = match closest {
                 Some((a, b)) => mix(&[a, b], false),
@@ -592,5 +650,49 @@ mod tests {
             .filter(|i| left[*i].iter().zip(clean[*i]).any(|(a, b)| a.abs_diff(b) > 40))
             .count();
         assert!(off < 18 * 136 / 12, "{off} pixels are not as they were");
+    }
+
+    /// Two lines, and a box that lies between them, more over the lower one: that line goes, whole, and
+    /// the upper one stays as it was.
+    #[test]
+    fn a_box_beside_its_line_takes_the_line_it_is_mostly_over() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        for n in 0..14 {
+            fill(&mut page, [40 + n * 15, 70, 48 + n * 15, 88], black);
+            fill(&mut page, [40 + n * 15, 100, 48 + n * 15, 118], black);
+        }
+        let (left, ink) = lifted(&page, [38, 82, 250, 108]);
+        assert!((70..88).all(|y| close_to(left[y * W + 44], black)), "the line above is whole");
+        assert!((100..118).all(|y| close_to(left[y * W + 44], [253; 3])), "the line is gone");
+        assert!((100..118).all(|y| close_to(ink[y * W + 44], black)), "the line goes along whole");
+    }
+
+    /// The same on a page that was scanned on its side.
+    #[test]
+    fn a_box_beside_its_line_on_a_page_on_its_side_takes_that_line() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        for n in 0..10 {
+            fill(&mut page, [70, 30 + n * 15, 88, 38 + n * 15], black);
+            fill(&mut page, [100, 30 + n * 15, 118, 38 + n * 15], black);
+        }
+        let (left, ink) = lifted(&page, [82, 28, 108, 180]);
+        assert!((70..88).all(|x| close_to(left[34 * W + x], black)), "the line beside it is whole");
+        assert!((100..118).all(|x| close_to(left[34 * W + x], [253; 3])), "the line is gone");
+        assert!((100..118).all(|x| close_to(ink[34 * W + x], black)), "the line goes along whole");
+    }
+
+    /// A word taken from between two others leaves paper, not a streak from the one to the other.
+    #[test]
+    fn nothing_is_drawn_between_the_letters_on_either_side() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        // Letters close together, with one of another word right up against either end.
+        fill(&mut page, [85, 90, 97, 110], black);
+        (0..7).for_each(|n| fill(&mut page, [100 + n * 11, 90, 107 + n * 11, 110], black));
+        fill(&mut page, [176, 90, 188, 110], black);
+        let (left, _) = lifted(&page, [99, 88, 174, 112]);
+        assert!((104..168).all(|x| close_to(left[100 * W + x], [253; 3])), "the paper between is clean");
     }
 }

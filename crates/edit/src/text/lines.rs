@@ -120,7 +120,7 @@ pub(crate) enum Read {
 /// Whether `s`, decoded to `data`, is whole but for its end: its writer flushed all the data and
 /// left out the last block and the checksum, as Adobe Scan does. With those added it decodes to
 /// the same data with nothing wrong.
-fn only_unfinished(doc: &Document, s: &Stream, data: &[u8], budget: &mut DecodeBudget) -> bool {
+pub(crate) fn only_unfinished(doc: &Document, s: &Stream, data: &[u8], budget: &mut DecodeBudget) -> bool {
     let raw: &[u8] = &s.raw;
     let end = raw.iter().rposition(|b| !matches!(b, b'\r' | b'\n')).map_or(0, |i| i + 1);
     let Some(flushed) = raw.get(..end).filter(|raw| raw.ends_with(&[0, 0, 0xff, 0xff])) else { return false };
