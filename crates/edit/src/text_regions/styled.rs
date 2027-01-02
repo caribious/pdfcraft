@@ -2954,7 +2954,7 @@ pub(crate) fn rewrite_styled_block(
                 state.word_spacing += wider;
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
-                crate::text::recolour_edge(&mut state, [r, g, b]);
+                super::super::rewrite::recolour_edge(&mut state, [r, g, b]);
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
                 let high = size_of(source, item.1) * source.origin.k;
                 if let Some(more) = style.print.filter(|_| source.hides()).and_then(|print| crate::text::heavier(print, high, state.scale)) {

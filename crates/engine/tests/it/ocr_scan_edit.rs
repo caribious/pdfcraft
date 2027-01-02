@@ -437,6 +437,22 @@ fn figures_a_scanner_put_in_another_face_follow_the_letters_round_them() {
     }
 }
 
+/// The share of the box of the line with `text` that is dark.
+fn ink_share(s: &Session, id: pdfcraft_engine::DocId, text: &str) -> f64 {
+    let line = s.get(id).unwrap().text_lines(0).into_iter().find(|l| l.text.contains(text)).unwrap();
+    let [x0, y0, x1, y1] = line.rect;
+    let page =
+        PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest { page: 0, scale: 6.0, ..Default::default() });
+    let (mut on, mut all) = (0usize, 0usize);
+    for y in ((H - y1) * 6.0) as usize..((H - y0) * 6.0) as usize {
+        for x in (x0 * 6.0) as usize..(x1 * 6.0) as usize {
+            all += 1;
+            on += usize::from(page.rgba[(y * page.width as usize + x) * 4] < 128);
+        }
+    }
+    on as f64 / all as f64
+}
+
 /// The ink of print spreads: a word changed in heavy bold came out thinner than the words beside it, though in bold.
 /// It is drawn as heavy, keeps to that when it is changed again, and its line takes the colour it is given.
 #[test]
@@ -462,26 +478,59 @@ fn a_word_among_heavy_print_is_as_heavy() {
         if again.is_some() {
             change(&mut s, "holding", "holdong", again);
         }
-        let line = s.get(id).unwrap().text_lines(0).into_iter().find(|l| l.text.contains("hold")).unwrap();
-        let [x0, y0, x1, y1] = line.rect;
-        let page = PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
-            page: 0,
-            scale: 6.0,
-            ..Default::default()
-        });
-        let (mut on, mut all) = (0usize, 0usize);
-        for y in ((H - y1) * 6.0) as usize..((H - y0) * 6.0) as usize {
-            for x in (x0 * 6.0) as usize..(x1 * 6.0) as usize {
-                all += 1;
-                on += usize::from(page.rgba[(y * page.width as usize + x) * 4] < 128);
-            }
-        }
-        on as f64 / all as f64
+        ink_share(&s, id, "hold")
     };
     let (plain, heavy, again) = (share(false, None), share(true, None), share(true, Some([0.0; 3])));
     assert!(heavy > plain * 1.12, "as heavy as the print round it: {heavy} vs {plain}");
     assert_eq!(share(true, Some([1.0, 0.0, 0.0])), 0.0, "all of it in the new colour");
     assert!((again - heavy).abs() < heavy * 0.08, "and still so when changed again: {again} vs {heavy}");
+}
+
+/// The reader has no typewriter's face: a word changed in such a line stood there in Times.
+#[test]
+fn a_word_changed_in_typewritten_text_stays_so() {
+    let lines = ["COURT OF THE ISLAND", "SITTING HILL", "WILLIAM MILLIS", "TILL"];
+    for (printed, from, to, face) in [
+        ("Courier", "HILL", "MILL", "Courier"),
+        ("Courier", "TILL", "WILL", "Courier"),
+        ("Times-Roman", "HILL", "MILL", "Times-Roman"),
+        ("Helvetica", "HILL", "MILL", "Helvetica"),
+    ] {
+        let layer = if printed == "Helvetica" { "Helvetica" } else { "Times-Roman" };
+        let mut s = Session::new();
+        let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan_in(printed, printed, &lines, layer)), None).unwrap();
+        let blocks = s.get(id).unwrap().text_blocks(0);
+        let (block, text) =
+            blocks.iter().enumerate().find(|(_, b)| b.text.contains(from)).map(|(i, b)| (i, b.editor_text.replace(from, to))).unwrap();
+        s.apply(id, Edit::EditTextBlock { page: 0, block, text, style: Default::default() }).unwrap();
+        let lines = s.get(id).unwrap().text_lines(0);
+        let line = lines.iter().find(|l| l.text.contains(to) && !l.text.contains("MILLIS")).unwrap();
+        assert_eq!(line.base_font, face, "{from} printed in {printed}");
+    }
+}
+
+/// Figures have more lying strokes than letters: measured against one thickness for all, a changed number on a clean
+/// page was drawn bold.
+#[test]
+fn a_changed_number_is_no_heavier_than_it_was() {
+    let lines = ["Report of the meeting in the main building", "8288", "Present are the chairman and the minister"];
+    for (from, to) in [("8288", "8282"), ("chairman", "director")] {
+        let mut s = Session::new();
+        let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan_in("Helvetica", "Helvetica-Bold", &lines, "Helvetica")), None).unwrap();
+        let blocks = s.get(id).unwrap().text_blocks(0);
+        let (block, text) =
+            blocks.iter().enumerate().find(|(_, b)| b.text.contains(from)).map(|(i, b)| (i, b.editor_text.replace(from, to))).unwrap();
+        s.apply(id, Edit::EditTextBlock { page: 0, block, text, style: Default::default() }).unwrap();
+        let heavy = ink_share(&s, id, to);
+        let line = s.get(id).unwrap().text_lines(0).into_iter().find(|l| l.text.contains(to)).unwrap();
+        assert_eq!(line.base_font, "Helvetica");
+        // The same word drawn plainly.
+        let mut plain = Session::new();
+        let drawn = foreign_scan_in("Helvetica", "Helvetica-Bold", &lines.map(|l| l.replace(from, to)).each_ref().map(String::as_str), "Helvetica");
+        let id = plain.open("scan.pdf", None, std::sync::Arc::new(drawn), None).unwrap();
+        let clean = ink_share(&plain, id, to);
+        assert!((heavy - clean).abs() < clean * 0.1, "{to}: {heavy} vs {clean}");
+    }
 }
 
 /// The scan `pdf` of [`foreign_scan_in`] with every dark spot a pixel wider on all sides.

@@ -1278,7 +1278,7 @@ struct BlockPlan<'a> {
 
 /// Gives the line round letters drawn heavier, in the colour they are filled with, the colour `to` as well. An outline
 /// of another colour stays.
-pub(crate) fn recolour_edge(state: &mut TextState, to: [f64; 3]) {
+pub(in crate::text) fn recolour_edge(state: &mut TextState, to: [f64; 3]) {
     let same = |a: &[Op], b: &[Op]| a.len() == 1 && b.len() == 1 && a.iter().zip(b).all(|(a, b)| a.operands == b.operands);
     if state.render_mode == 2 && same(&state.stroke, &state.fill) {
         state.stroke = vec![Op::new("RG", to.map(pdfcraft_content::num).to_vec())];
@@ -1291,7 +1291,7 @@ pub(crate) fn recolour_edge(state: &mut TextState, to: [f64; 3]) {
 pub(crate) fn heavier([printed, stem]: [f64; 2], high: f64, scale: f64) -> Option<f64> {
     let own = stem * high * scale;
     let more = printed - own;
-    (own > 0.0 && more > own * 0.08 && more < own * 0.7).then(|| more.min(high * 0.06))
+    (own > 0.0 && more > own * 0.04 && more < own * 0.7).then(|| more.min(high * 0.06))
 }
 
 fn block_ops(
