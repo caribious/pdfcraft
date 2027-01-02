@@ -2653,7 +2653,7 @@ pub(crate) fn rewrite_styled_block(
             continue;
         }
         *factor = letters;
-        room.insert(index, words.space - space * letters - state.char_spacing * across);
+        room.insert(index, words.space.map_or(0.0, |room| room - space * letters - state.char_spacing * across));
     }
     for (index, gap) in gap_lines.clone().zip(&own_gaps) {
         let (Some(line), Some(item)) = (lines.get(index), chars.iter().find(|item| item.1 == index)) else { continue };

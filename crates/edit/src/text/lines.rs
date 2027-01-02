@@ -531,7 +531,8 @@ fn text_lines_in(
         blank_clips.extend(shown.iter().filter(|s| (4..=7).contains(&s.state.render_mode) && !s.may_draw_outline).map(|s| s.op));
     }
     let rules = std::mem::take(&mut carry.rules).sorted();
-    let columns = super::rules::column_starts(&shown);
+    let mut columns = super::rules::column_starts(&shown);
+    columns.extend(super::rules::past_other_text(&shown));
     let mut last: Option<(usize, Pen)> = None; // the stream piece and where its last run ended
     let strikes = second_strikes(&shown);
     let (own, mut again): (Vec<_>, Vec<_>) = shown.into_iter().enumerate().partition(|(at, _)| !strikes.contains_key(at));

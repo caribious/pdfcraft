@@ -17,7 +17,7 @@ mod ocr_words;
 #[path = "text_regions/styled.rs"]
 mod styled;
 
-pub(super) use gaps::has_hanging_marker;
+pub(super) use gaps::has_own_gap;
 pub(super) use grouping::{alignment_frame, group_blocks, group_reading_blocks, is_centred, opens_with_marker};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use styled::{existing_gap, page_bitmap_faces, rewrite_styled_block, row_sources, source_row_step};

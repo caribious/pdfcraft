@@ -851,6 +851,79 @@ fn a_row_the_edit_leaves_alone_does_not_wrap() {
     assert_eq!(rows(&doc).get(1..), before.get(1..));
 }
 
+/// A form draws the boxes to tick in one go and the words beside them in another. The boxes are no
+/// line of text: a cross typed over the first one pulled the second over the word between them.
+#[test]
+fn a_cross_over_one_box_leaves_the_next_one_where_it_is() {
+    // The words are drawn one by one, or as one text with blanks where the second box is.
+    for words in ["(figs) Tj 28 0 Td (pears) Tj", "(figs     pears) Tj"] {
+        let content = format!("BT /F1 9 Tf 50 700 Td (o) Tj 28 0 Td (o) Tj ET BT /F1 9 Tf 57 700 Td {words} ET");
+        let mut doc = multi_stream_page(&[&content]);
+        let at = |doc: &pdfcraft_cos::Document| {
+            let lines = text::text_lines(doc, 0).unwrap();
+            lines.iter().map(|l| (l.text.trim().to_string(), l.rect[0].round())).filter(|(text, _)| text != "o" && text != "X").collect::<Vec<_>>()
+        };
+        let boxes = |doc: &pdfcraft_cos::Document| {
+            text::text_lines(doc, 0).unwrap().iter().filter(|l| l.text.contains(['o', 'X'])).map(|l| l.rect[0].round()).collect::<Vec<_>>()
+        };
+        let words = at(&doc);
+        assert_eq!(boxes(&doc), [50.0, 78.0]);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        let first = blocks.iter().position(|b| b.text.trim() == "o").unwrap();
+        text::replace_block(&mut doc, 0, first, "X").unwrap();
+        assert_eq!(boxes(&doc), [50.0, 78.0]);
+        assert_eq!(at(&doc), words);
+    }
+}
+
+/// A short list item has one gap, the one after its letter, and nothing to compare it with. It
+/// closed up to a plain space.
+#[test]
+fn the_gap_after_the_letter_of_a_one_word_item_stays() {
+    let mut doc = multi_stream_page(&["BT /F1 12 Tf 72 700 Td (c.) Tj 14.5 0 Td (Colours:) Tj ET"]);
+    let starts = |doc: &pdfcraft_cos::Document| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        lines.iter().flat_map(|l| l.ink.iter().map(|ink| ink[0])).collect::<Vec<_>>()
+    };
+    assert!((starts(&doc).last().unwrap() - 86.5).abs() < 0.1, "{:?}", starts(&doc));
+    let block = text::text_blocks(&doc, 0).unwrap().remove(0);
+    text::replace_block(&mut doc, 0, 0, &block.editor_text.replace("Colours", "Shapes")).unwrap();
+    assert!((starts(&doc).last().unwrap() - 86.5).abs() < 0.1, "{:?}", starts(&doc));
+}
+
+/// Two boxes to tick are one text with the room for a word between them. That one gap is far wider
+/// than a space, and stays when a cross is typed over the first box.
+#[test]
+fn a_lone_gap_wider_than_any_space_stays() {
+    let mut doc = multi_stream_page(&["BT /F1 9 Tf 50 700 Td [(o) -4000 ( o)] TJ ET"]);
+    let last =
+        |doc: &pdfcraft_cos::Document| text::text_lines(doc, 0).unwrap().iter().flat_map(|l| l.ink.iter().map(|ink| ink[0])).fold(0.0, f64::max);
+    let before = last(&doc);
+    assert!(before > 90.0, "{before}");
+    let text = text::text_blocks(&doc, 0).unwrap().remove(0).editor_text;
+    text::replace_block(&mut doc, 0, 0, &text.replacen('o', "x", 1)).unwrap();
+    assert!((last(&doc) - before).abs() < 1.0, "{before} {}", last(&doc));
+}
+
+/// The words added to a text with one wide gap have plain spaces between them.
+#[test]
+fn words_typed_after_a_lone_gap_have_plain_spaces() {
+    for (content, from, to) in [
+        ("BT /F1 12 Tf 72 700 Td (c.) Tj 16 0 Td (Colours:) Tj ET", "Colours:", "Colours and more"),
+        ("BT /F1 12 Tf 72 700 Td [(o) -4000 ( o)] TJ ET", "o", "o and more"),
+    ] {
+        let mut doc = multi_stream_page(&[content]);
+        let text = text::text_blocks(&doc, 0).unwrap().remove(0).editor_text;
+        let at = text.rfind(from).unwrap();
+        text::replace_block(&mut doc, 0, 0, &format!("{}{to}", &text[..at])).unwrap();
+        let mut ink: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().flat_map(|l| l.ink).collect();
+        ink.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let gaps: Vec<_> = ink.windows(2).map(|pair| pair[1][0] - pair[0][2]).collect();
+        let plain = pdfcraft_fonts::Std14::Helvetica.text_width(" ", 12.0);
+        assert!(gaps.iter().rev().take(2).all(|gap| (gap - plain).abs() < 0.2), "{text:?}: {gaps:?}");
+    }
+}
+
 /// A statement of one entry: a long amount leaves little more than a space before it, and one row
 /// makes no column by itself. The headings over it tell the two cells apart. Without them it is a
 /// line of text.

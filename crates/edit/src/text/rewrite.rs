@@ -513,8 +513,8 @@ fn choose_rewrite_path(
     let has_multiple_runs = block.rows.iter().any(|row| row.len() > 1)
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color)
         // The single-style path sets every row in the first one's horizontal scale.
-        // Nor does it keep the room after a list's number.
-        || members.iter().any(|line| super::regions::has_hanging_marker(line))
+        // Nor does it keep a gap wider than a space.
+        || members.iter().any(|line| super::regions::has_own_gap(line))
         || members.iter().any(|line| (line.origin.state.scale - first.origin.state.scale).abs() > 1e-6);
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;

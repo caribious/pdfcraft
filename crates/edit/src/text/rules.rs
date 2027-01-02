@@ -209,6 +209,36 @@ pub(super) fn column_starts(shown: &[Shown]) -> HashSet<usize> {
     gaps.iter().filter(|gap| stands(gap) || under_headings(gap)).map(|gap| gap.before).collect()
 }
 
+/// Which of `shown` come after a gap that other text of the page stands in: a form draws the boxes
+/// to tick in one go and the words beside them in another. What is either side of it is no line.
+pub(super) fn past_other_text(shown: &[Shown]) -> HashSet<usize> {
+    let visible = |s: &Shown| !s.text.trim().is_empty() && s.state.render_mode != 3;
+    // Where each run starts and ends, by its offset across. Upright text only.
+    let spans = shown.iter().enumerate().filter(|(_, s)| visible(s)).filter_map(|(i, s)| {
+        let (dir, start, end, across) = s.span();
+        let sane = (dir.0 - 1.0).abs() < 1e-3 && [start, end, across].iter().all(|v| v.is_finite());
+        sane.then_some((i, start, end, across, s.frame[3] - s.frame[1]))
+    });
+    let spans: Vec<_> = spans.collect();
+    // The words, which one run may draw with the boxes' room between them.
+    let words = spans.iter().filter_map(|(i, _, _, across, _)| Some((*across, shown.get(*i)?)));
+    let mut rows: Vec<(f64, f64, f64)> = words.flat_map(|(across, s)| s.ink.iter().map(move |ink| (across, ink[0], ink[2]))).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let after = spans.iter().zip(spans.iter().skip(1)).filter(|(was, now)| {
+        let (height, from, to) = (now.4, was.2, now.1);
+        let near = height * 0.1;
+        if to - from < height * MIN_COLUMN_GAP || (was.3 - now.3).abs() >= near {
+            return false;
+        }
+        let low = rows.partition_point(|row| row.0 < now.3 - near);
+        rows.iter().skip(low).take_while(|row| row.0 <= now.3 + near).take(512).any(|(_, start, end)| {
+            let middle = (start + end) / 2.0;
+            from < middle && middle < to && end - start > height * 0.2
+        })
+    });
+    after.map(|(_, now)| now.0).collect()
+}
+
 /// The rows something is at, by quarter point along them: the first and the last one.
 #[derive(Default)]
 struct Edges(HashMap<i64, (i64, i64)>);

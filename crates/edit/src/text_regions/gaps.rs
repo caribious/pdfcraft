@@ -10,8 +10,9 @@ use super::{BlockStyle, HashMap, TextBlock, TextLine};
 pub(super) struct Words {
     pub(super) drawn: f64,
     pub(super) count: usize,
-    /// The spaces between words, and the room one usually takes.
-    pub(super) space: f64,
+    /// The room a space between words usually takes. `None` when the one gap has room of its own:
+    /// then the line shows no space, and one is as wide as the font has it.
+    pub(super) space: Option<f64>,
     /// The byte of each space with room of its own, and how much.
     own: Vec<(usize, f64)>,
 }
@@ -55,22 +56,27 @@ impl Words {
         // Of two gaps the narrow one is the space; a lone gap after a list's number is no space at all.
         let space = *usual.get((usual.len() - 1) / 2)?;
         let marker = super::grouping::opens_with_marker(text.trim_start());
-        let own = gaps
+        // One gap has no other to compare with: no font's space is this wide.
+        let lone = gaps.len() == 1;
+        let own: Vec<_> = gaps
             .iter()
             .enumerate()
             .filter(|(i, (_, n, room))| {
-                (room / *n as f64 - space).abs() > size * 0.2 || (marker && *i == 0 && (*room > size * 0.5 || room - space > size * 0.08))
+                (room / *n as f64 - space).abs() > size * 0.2
+                    || (lone && room / *n as f64 > size)
+                    || (marker && *i == 0 && (*room > size * 0.4 || room - space > size * 0.08))
             })
             .map(|(_, (at, n, room))| (*at, room - (*n as f64 - 1.0) * space))
             .take(64)
             .collect();
+        let space = (!lone || own.is_empty()).then_some(space);
         Some(Self { drawn: ink.iter().map(|r| r[2] - r[0]).sum(), count: words.len(), space, own })
     }
 }
 
-/// Whether `line` opens with a list's number or bullet and more than a space after it.
-pub(crate) fn has_hanging_marker(line: &TextLine) -> bool {
-    super::grouping::opens_with_marker(line.text.trim_start()) && Words::of(line).is_some_and(|words| !words.own.is_empty())
+/// Whether a gap of `line` is more than a space: the one after a list's number, or one between cells.
+pub(crate) fn has_own_gap(line: &TextLine) -> bool {
+    Words::of(line).is_some_and(|words| !words.own.is_empty())
 }
 
 /// Where the text of a list item starts, right of its number or bullet.
