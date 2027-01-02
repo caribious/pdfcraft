@@ -514,17 +514,18 @@ fn choose_rewrite_path(
         || members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color)
         // The single-style path sets every row in the first one's horizontal scale.
         // Nor does it keep a gap wider than a space.
-        || members.iter().any(|line| super::regions::has_own_gap(line))
+        || members.iter().any(|line| super::regions::has_own_gap(line) || super::regions::has_other_form(line))
         || members.iter().any(|line| (line.origin.state.scale - first.origin.state.scale).abs() > 1e-6);
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
+    let unread = upright && members.iter().any(|line| super::regions::has_unread(line));
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
         upright,
         use_styled_path: (upright || style.resource.is_some())
             && !hebrew
             && !visual_indic
-            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
+            && (explicit_styled_text || unread || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
     })
 }
 
@@ -1474,6 +1475,9 @@ fn lay_out_block(
     }
     if dispatch.use_styled_path {
         return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs);
+    }
+    if text.unwrap_or(&b.text).contains(super::interp::UNREAD) {
+        return Err(EditError::Invalid(super::regions::UNREAD_TYPED.into()));
     }
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;

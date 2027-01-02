@@ -2166,6 +2166,22 @@ fn a_symbolic_truetype_font_in_the_macintosh_order_reads_its_codes_as_mac_roman(
     assert_eq!(read(named, 4, [0x88, 0x8E]), ["", ""], "a font that names its glyphs");
 }
 
+/// A subset Ghostscript wrote: its glyphs are numbered in the order they came up in, and its codes are
+/// those of Windows. Standard would read `é` as `Ø`, and has nothing for `ö`.
+#[test]
+fn a_renumbered_truetype_subset_reads_its_codes_as_winansi() {
+    let mut codes: Vec<(u16, u16)> = b"Coperativn\xF6\xE9\x92".iter().zip(1..).map(|(code, glyph)| (0xF000 + u16::from(*code), glyph)).collect();
+    codes.sort_unstable();
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &cmap_only_sfnt(None, &codes))));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(4));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let f = font(&mut doc, vec![("Subtype", Object::name("TrueType")), ("FontDescriptor", Object::Dict(descriptor))]);
+    let u = unicode_map(&doc, &f, false, &mut Reads::new(&doc, &mut DecodeBudget::new(usize::MAX, 0)));
+    assert_eq!([0x43, 0xF6, 0xE9, 0x92].map(|code| u.text(code).unwrap_or_default().into_owned()), ["C", "ö", "é", "’"]);
+}
+
 /// The Mac OS Roman reading applies only to a font that names no base encoding and isn't Symbol or
 /// ZapfDingbats (ISO 32000-2 §9.6.5.4, §9.6.6.1): a named `/BaseEncoding` or `/Encoding` keeps its
 /// own reading, a `/Differences` without a base encoding still gets it, and a Symbol font keeps no

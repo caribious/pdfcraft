@@ -167,6 +167,8 @@ pub struct TextLine {
     /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
     /// order (see [`TextLine::runs`]).
     runs: Vec<(String, usize, bool, String)>,
+    /// The glyphs an edit has to keep the form of (see [`lines::OtherForm`]).
+    forms: Vec<lines::OtherForm>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).

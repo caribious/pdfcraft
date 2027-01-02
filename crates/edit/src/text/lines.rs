@@ -613,6 +613,7 @@ fn text_lines_in(
                 l.text.push(' ');
             }
             l.run_fonts.push(RunFont::new(l.text.len(), &s));
+            l.add_forms(&s);
             l.text.push_str(&s.text);
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
@@ -639,6 +640,7 @@ fn text_lines_in(
                 base_font: s.base_font.clone(),
                 font_id: s.font_id.clone(),
                 run_fonts: vec![RunFont::new(0, &s)],
+                forms: OtherForm::all(&s, 0),
                 size: s.size,
                 em: s.em,
                 bold: s.bold,
@@ -693,10 +695,11 @@ fn text_lines_in(
         // The runs hold the text in drawing order, which no longer reads as the line does.
         if l.text != shown {
             l.runs.clear();
+            l.forms.clear();
         }
     }
     // Lines of only spaces aren't editable text.
-    lines.retain(|l| !l.text.trim().is_empty());
+    lines.retain(|l| l.text.chars().any(|c| !c.is_whitespace() && c != super::interp::UNREAD));
     Ok(lines)
 }
 
@@ -734,6 +737,32 @@ fn second_strikes(shown: &[Shown]) -> HashMap<usize, Strike> {
         }
     }
     again
+}
+
+/// A glyph that is another form of its character than an edit would write by itself: the wide `1` of
+/// a list's number, in a font that has a narrow one too.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct OtherForm {
+    /// The character's byte in the line's text.
+    pub(crate) at: usize,
+    pub(crate) code: u32,
+    /// The font resource the code is of.
+    pub(crate) font: String,
+}
+
+impl OtherForm {
+    /// The ones in `s`, whose text starts at byte `start` of its line.
+    fn all(s: &Shown, start: usize) -> Vec<Self> {
+        s.forms.iter().map(|(at, code)| Self { at: start + at, code: *code, font: String::from_utf8_lossy(&s.font).into_owned() }).collect()
+    }
+}
+
+impl TextLine {
+    /// Takes over the forms of `s`, before its text is added.
+    fn add_forms(&mut self, s: &Shown) {
+        let forms = OtherForm::all(s, self.text.len());
+        self.forms.extend(forms);
+    }
 }
 
 /// The font a line's text is in from byte `start` on.
@@ -868,6 +897,7 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
         if !moved.is_empty() {
             l.runs = reordered_runs(&l.runs, &fonts, &l.text, &text, moved);
             l.text = text;
+            l.forms.clear();
         }
     }
 }
@@ -991,6 +1021,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             l.text.push(' ');
         }
         l.run_fonts.push(RunFont::new(l.text.len(), &s));
+        l.add_forms(&s);
         l.text.push_str(&s.text);
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
@@ -1016,6 +1047,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             base_font: s.base_font.clone(),
             font_id: s.font_id.clone(),
             run_fonts: vec![RunFont::new(0, &s)],
+            forms: OtherForm::all(&s, 0),
             size: s.size,
             em: s.em,
             bold: s.bold,

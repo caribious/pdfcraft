@@ -1,5 +1,5 @@
 use super::super::fallback::glyph_path;
-use super::super::interp::TextState;
+use super::super::interp::{TextState, UNREAD};
 use super::super::own_letters::{OwnLetters, letter_by_letter};
 use super::grouping::{across, is_centred, row_rect};
 use super::{
@@ -293,6 +293,11 @@ impl CharacterPreparation<'_> {
                     let crlf = ch == '\r'
                         && start.checked_add(offset).and_then(|at| draft.get(at.saturating_add(1)..)).is_some_and(|rest| rest.starts_with('\n'));
                     chars.push((if crlf { '\r' } else { '\n' }, index, source.font.clone()));
+                    continue;
+                }
+                // Kept as the glyph it is (`other_forms`), not handed to a font.
+                if ch == UNREAD {
+                    chars.push((ch, index, source.font.clone()));
                     continue;
                 }
                 // No font has a glyph for a tab, a form feed or other control white space (a list's
@@ -666,6 +671,10 @@ impl ShapedRunDrawing<'_> {
     }
 }
 
+/// Why a letter the PDF doesn't name can't be written anywhere but where it is.
+pub(crate) const UNREAD_TYPED: &str =
+    "\u{FFFD} stands for a letter this PDF doesn't name. It can stay where it is or be replaced by typing the letter, but not be copied or moved";
+
 fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(), EditError> {
     for (row, _) in rows.iter().zip(kept).filter(|(_, retained)| !**retained) {
         let text: String = row.iter().map(|character| character.0).collect();
@@ -681,7 +690,27 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
     Ok(())
 }
 
+/// As wide as `source` is by its font's widths, in the forms its glyphs have.
 fn line_nominal_width(
+    index: usize,
+    source: &TextLine,
+    chars: &[(char, usize, String)],
+    metrics: &std::collections::BTreeMap<String, Metrics>,
+    space_of: &impl Fn(&str, &Metrics) -> f64,
+) -> Option<f64> {
+    let size = source.origin.state.font.as_ref().map_or(1.0, |(_, size)| *size);
+    let wider = super::other_forms::wider(source, metrics, size, source.origin.state.char_spacing);
+    if !super::other_forms::has_unread(source) {
+        return Some(usual_nominal_width(index, source, chars, metrics, space_of)? + wider);
+    }
+    // The font writes the line without the glyphs it gives no character.
+    let mut read = source.clone();
+    read.text.retain(|c| c != UNREAD);
+    read.runs.iter_mut().for_each(|run| run.0.retain(|c| c != UNREAD));
+    Some(usual_nominal_width(index, &read, chars, metrics, space_of)? + wider)
+}
+
+fn usual_nominal_width(
     index: usize,
     source: &TextLine,
     chars: &[(char, usize, String)],
@@ -2059,15 +2088,20 @@ fn segment_underline_runs(
 /// grouping key changed. Underlines stay with that style; the row itself keeps the neighbour's
 /// key so the space is not a group of its own.
 ///
-/// A space of `apart` lines has room of its own and stays a segment.
+/// A space of `apart` lines has room of its own and stays a segment, and a glyph of `forms` lines
+/// takes none.
 fn assign_subset_space_fonts(
     row: &mut [(char, usize, String)],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     apart: &std::ops::Range<usize>,
+    forms: &std::ops::Range<usize>,
 ) -> Vec<Option<usize>> {
     let mut right_any = vec![None; row.len()];
     let mut next_any: Option<(usize, String)> = None;
     for (i, item) in row.iter().enumerate().rev() {
+        if forms.contains(&item.1) {
+            continue;
+        }
         if item.0 != ' ' {
             next_any = Some((item.1, item.2.clone()));
         } else if let Some(slot) = right_any.get_mut(i) {
@@ -2077,6 +2111,9 @@ fn assign_subset_space_fonts(
     let mut prev_any: Option<(usize, String)> = None;
     let mut underline_style = vec![None; row.len()];
     for (i, item) in row.iter_mut().enumerate() {
+        if forms.contains(&item.1) {
+            continue;
+        }
         if item.0 != ' ' {
             prev_any = Some((item.1, item.2.clone()));
             continue;
@@ -2559,20 +2596,27 @@ pub(crate) fn rewrite_styled_block(
         Vec::new()
     };
     let first_gap = styled.lines.len();
-    for (number, gap) in own_gaps.iter().enumerate() {
-        let copy = styled.lines.get(gap.line).cloned().unwrap_or_else(|| source_first.clone());
+    // And so is a glyph that is another form of its character than the font's usual one.
+    let mut forms = if axes.0 == Matrix::IDENTITY.0 {
+        super::other_forms::of(&styled.lines, styled.spans.iter().map(|(_, line)| *line), style, &styled.changed_faces)
+    } else {
+        Vec::new()
+    };
+    let gap_lines = first_gap..first_gap + own_gaps.len();
+    let form_lines = gap_lines.end..gap_lines.end + forms.len();
+    for (index, line) in (first_gap..).zip(own_gaps.iter().map(|gap| gap.line).chain(forms.iter().map(|form| form.line))) {
+        let copy = styled.lines.get(line).cloned().unwrap_or_else(|| source_first.clone());
         styled.lines.push(copy);
-        if let Some(underline) = styled.underlines.get(&gap.line).copied() {
-            styled.underlines.insert(first_gap + number, underline);
+        if let Some(underline) = styled.underlines.get(&line).copied() {
+            styled.underlines.insert(index, underline);
         }
-        if let Some(range) = styled.overrides.get(&gap.line).copied() {
-            styled.overrides.insert(first_gap + number, range);
+        if let Some(range) = styled.overrides.get(&line).copied() {
+            styled.overrides.insert(index, range);
         }
-        if styled.changed_faces.contains(&gap.line) {
-            styled.changed_faces.insert(first_gap + number);
+        if styled.changed_faces.contains(&line) {
+            styled.changed_faces.insert(index);
         }
     }
-    let gap_lines = first_gap..styled.lines.len();
     let block = layout_block.as_ref();
     let lines = styled.lines.as_slice();
     // apply_range_styles starts with the original lines in their source order.
@@ -2601,7 +2645,13 @@ pub(crate) fn rewrite_styled_block(
     .prepare()?;
     let thai = prepared.thai;
     let mut chars = prepared.values;
-    super::gaps::mark(&mut chars, lines, &own_gaps, first_gap);
+    let source_of: Vec<usize> = chars.iter().map(|item| item.1).collect();
+    super::gaps::mark(&mut chars, &source_of, lines, &own_gaps, first_gap);
+    super::other_forms::mark(&mut chars, &source_of, lines, &mut forms, form_lines.start, &metrics);
+    if chars.iter().any(|item| item.0 == UNREAD && !form_lines.contains(&item.1)) {
+        return Err(EditError::Invalid(UNREAD_TYPED.into()));
+    }
+    let form_of = |index: usize| index.checked_sub(form_lines.start).and_then(|number| forms.get(number)).and_then(|form| form.code);
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
     let size_of = |source: &TextLine, index: usize| {
@@ -2669,18 +2719,20 @@ pub(crate) fn rewrite_styled_block(
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
-        source_width(
-            m,
-            &item.0.to_string(),
+        let (size, spacing) = (
             size_of(source, item.1),
-            space_of(&item.2, m),
             overrides
                 .get(&item.1)
                 .and_then(|r| r.char_spacing)
                 .or(style.char_spacing)
                 .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
-            source.origin.state.word_spacing,
-        ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
+        );
+        let width = match form_of(item.1) {
+            Some(code) => m.width(code) * size + spacing,
+            None => source_width(m, &item.0.to_string(), size, space_of(&item.2, m), spacing, source.origin.state.word_spacing),
+        };
+        width
+            * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
             * calibration.get(&item.1).copied().unwrap_or(1.0)
             + room_of(item)
@@ -2721,7 +2773,7 @@ pub(crate) fn rewrite_styled_block(
     let plain = BlockStyle { ranges: Vec::new(), sources: Vec::new(), aligns: Vec::new(), ..style.clone() } == BlockStyle::default();
     let intact = if plain { intact_rows(block, draft) } else { Vec::new() };
     let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, &intact, measure)?;
-    let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, &gap_lines)).collect();
+    let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics, &gap_lines, &form_lines)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
@@ -2734,7 +2786,8 @@ pub(crate) fn rewrite_styled_block(
             .zip(&rows)
             .zip(&row_lines)
             .map(|((same, row), line)| {
-                same && row.iter().all(|c| c.1 < source_count || gap_lines.contains(&c.1)) && style.aligns.get(*line).copied().flatten().is_none()
+                same && row.iter().all(|c| c.1 < source_count || gap_lines.contains(&c.1) || form_lines.contains(&c.1))
+                    && style.aligns.get(*line).copied().flatten().is_none()
             })
             .collect()
     } else {
@@ -2901,7 +2954,11 @@ pub(crate) fn rewrite_styled_block(
                 let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
                 let apart = apart && wider.abs() > 0.0005 * size;
                 let pieces: Vec<&str> = if apart { string.split_inclusive(' ').collect() } else { vec![string.as_str()] };
-                for piece in pieces {
+                if let Some(code) = form_of(item.1) {
+                    let shown = m.bytes_of(code).repeat(segment.len());
+                    block_ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(shown))]));
+                }
+                for piece in pieces.into_iter().filter(|_| form_of(item.1).is_none()) {
                     block_ops.extend(source_show(m, piece, size, space, state.char_spacing, state.word_spacing)?);
                     if apart && piece.ends_with(' ') {
                         block_ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * wider / size)])]));

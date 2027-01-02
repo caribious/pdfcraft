@@ -1174,3 +1174,106 @@ fn a_picture_after_a_row_drawn_in_one_go_is_the_one_moved() {
     let moved = ["Total", "77,77", "EUR"].map(|text| start(&doc, text));
     assert!(moved.iter().zip([0.0, 5.0, 0.0]).zip(before).all(|((now, by), was)| (now - was - by).abs() < 0.01), "{before:?} {moved:?}");
 }
+
+/// A page in a font with two forms of each digit: the usual one at its ASCII code, half an em wide,
+/// and a wide one from `\260` on.
+fn page_with_wide_digits(content: &str) -> Document {
+    let digits: String = (0..10).map(|d| format!("<{:02X}> <{:04X}> ", 0xB0 + d, 0x30 + d)).collect();
+    let cmap = format!(
+        "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfrange <20> <7E> <0020> endbfrange 10 beginbfchar {digits}endbfchar endcmap"
+    );
+    let widths: String = (32..=0xB9).map(|code| if code >= 0xB0 { "800 " } else { "500 " }).collect();
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+TwoDigits /FirstChar 32 /LastChar 185 /Widths [{widths}] /ToUnicode 6 0 R >>"),
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+    ];
+    build(&objs.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// The codes the page shows, whatever operators they are in.
+fn shown_codes(doc: &Document) -> Vec<u8> {
+    let ops = pdfcraft_content::parse(&page_content_bytes(doc, 0)).ops;
+    let strings = ops.iter().filter(|op| op.is("Tj")).filter_map(|op| match op.operands.first() {
+        Some(Object::String(s)) => Some(s.bytes.clone()),
+        _ => None,
+    });
+    strings.flatten().collect()
+}
+
+/// A browser numbers a list in digits of one width and writes the text in the font's usual ones. An
+/// edit of the text leaves the number, and where the text starts, as they are.
+#[test]
+fn a_number_keeps_the_form_of_its_digits() {
+    let mut doc = page_with_wide_digits("BT /F1 10 Tf 72 700 Td (\\261. Take 1 of these) Tj ET");
+    let before = text::text_lines(&doc, 0).unwrap().remove(0).ink;
+    text::replace_block(&mut doc, 0, 0, "1. Take 1 of those").unwrap();
+    let after: Vec<_> = text::text_lines(&doc, 0).unwrap().into_iter().flat_map(|line| line.ink).collect();
+    assert_eq!(shown_codes(&doc), b"\xB1. Take 1 of those");
+    // The number and its stop may be two boxes now: every word still starts where it did.
+    let starts_in = |at: f64| after.iter().any(|word| (word[0] - at).abs() < 0.05);
+    assert!(before.iter().all(|word| starts_in(word[0])), "{before:?} {after:?}");
+    // And again, from what the edit wrote.
+    text::replace_block(&mut doc, 0, 0, "1. Take 1 of them").unwrap();
+    assert_eq!(shown_codes(&doc), b"\xB1. Take 1 of them");
+}
+
+/// A digit typed in a number takes the form of the ones beside it; one in the text doesn't.
+#[test]
+fn a_typed_digit_takes_the_form_of_its_number() {
+    for (to, codes) in [("Sum 1795 for 8", &b"Sum \xB1\xB7\xB9\xB5 for 8"[..]), ("Sum 1235 for 84", b"Sum \xB1\xB2\xB3\xB5 for 84")] {
+        let mut doc = page_with_wide_digits("BT /F1 10 Tf 72 700 Td (Sum \\261\\262\\263\\265 for 8) Tj ET");
+        text::replace_block(&mut doc, 0, 0, to).unwrap();
+        assert_eq!(shown_codes(&doc), codes, "{to}");
+        assert_eq!(text::text_lines(&doc, 0).unwrap().into_iter().map(|line| line.text).collect::<String>(), to);
+    }
+}
+
+/// A subset font can have glyphs its PDF gives no character, such as the `ti` of `Inspection` at
+/// `\300` here. An edit beside one leaves it on the page; only typing over it takes it away.
+#[test]
+fn a_glyph_without_a_character_stays_on_the_page() {
+    let content = "BT /F1 10 Tf 72 700 Td (Inspec\\300on of the old sec\\300on) Tj ET";
+    let page = || {
+        let mut doc = page_with_wide_digits(content);
+        doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |font| {
+            font.set(b"LastChar".to_vec(), Object::Int(0xC0));
+            let widths = (32..=0xC0).map(|code| Object::Int(if code == 0xC0 { 700 } else { 500 })).collect();
+            font.set(b"Widths".to_vec(), Object::Array(widths));
+        })
+        .unwrap();
+        doc
+    };
+    let text = text::text_blocks(&page(), 0).unwrap().remove(0).editor_text;
+    assert_eq!(text, "Inspec\u{FFFD}on of the old sec\u{FFFD}on");
+    for (to, codes) in [
+        ("Inspec\u{FFFD}on of the new sec\u{FFFD}on", &b"Inspec\xC0on of the new sec\xC0on"[..]),
+        ("My inspec\u{FFFD}on of one new sec\u{FFFD}on here", b"My inspec\xC0on of one new sec\xC0on here"),
+        ("Inspection of the old sec\u{FFFD}on", b"Inspection of the old sec\xC0on"),
+    ] {
+        let mut doc = page();
+        text::replace_block(&mut doc, 0, 0, to).unwrap();
+        assert_eq!(String::from_utf8_lossy(&shown_codes(&doc)), String::from_utf8_lossy(codes));
+        assert_eq!(text::text_blocks(&doc, 0).unwrap().remove(0).editor_text, to);
+    }
+    // One more of them than the page has can't be written.
+    let error = text::replace_block(&mut page(), 0, 0, &format!("{text}\u{FFFD}")).unwrap_err().to_string();
+    assert!(error.contains("doesn't name"), "{error}");
+}
+
+/// The arrow between two words in the standard Symbol font is part of the text, and stays in an edit.
+#[test]
+fn an_arrow_in_the_symbol_font_stays_in_the_text() {
+    let mut doc = page("BT /F1 12 Tf 72 700 Td (From here ) Tj /F2 12 Tf (\\256) Tj /F1 12 Tf ( to there) Tj ET", "Symbol");
+    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |font| {
+        font.remove(b"Encoding");
+    })
+    .unwrap();
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().remove(0).editor_text, "From here → to there");
+    text::replace_block(&mut doc, 0, 0, "From home → to there").unwrap();
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().remove(0).editor_text, "From home → to there");
+    assert!(shown_codes(&doc).contains(&0xAE));
+}

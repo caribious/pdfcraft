@@ -77,6 +77,8 @@ pub struct Metrics {
     /// [`IndicClusters`].
     /// Built on the first [`Metrics::encode`], so reading text pays nothing for it.
     cluster_reverse: Clusters,
+    /// The code [`Metrics::encode`] writes for a character, of those asked for so far.
+    usual: UsualCodes,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1250,6 +1252,7 @@ impl Metrics {
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             cluster_reverse: Clusters::default(),
+            usual: UsualCodes::default(),
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1665,6 +1668,32 @@ impl Metrics {
         self.encode_with_dead_ra(text, &[])
     }
 
+    /// Whether `code` shows `c`, but [`Metrics::encode`] would write another code for it: a font can
+    /// have two forms of one character, such as the wide digits of a list's numbers beside the
+    /// narrow ones of its text.
+    pub fn is_other_form(&self, code: u32, c: char) -> bool {
+        let usual = || {
+            let in_ranges = self.unicode.ranges.iter().filter_map(|range| range.first_code(c, |m| self.shows(m, c)));
+            in_ranges.chain(self.explicit_reverse.get(&c).copied()).min()
+        };
+        let usual = match self.usual.0.lock() {
+            Ok(mut known) => *known.entry(c).or_insert_with(usual),
+            Err(_) => usual(),
+        };
+        usual.is_some_and(|usual| usual != code) && self.shows(code, c) && !self.text_is_guess(code)
+    }
+
+    /// The form of `c` that is as wide as `width`, when it isn't the usual one.
+    pub fn form_as_wide(&self, c: char, width: f64) -> Option<u32> {
+        let explicit = self.unicode.explicit.keys().chain(self.unicode.encoding.keys()).copied();
+        explicit.filter(|code| (self.width(*code) - width).abs() < 1e-3 && self.is_other_form(*code, c)).min()
+    }
+
+    /// The bytes that show `code` itself, whatever other codes show the same character.
+    pub fn bytes_of(&self, code: u32) -> Vec<u8> {
+        self.written(code, &mut [0; 4]).to_vec()
+    }
+
     /// [`Metrics::encode`] for text in Indic visual order, where RA + virama starting at a byte
     /// offset in `dead_ra` (ascending) is not a reph (पुनर्, नर्): drawn, it looks like a reph after its
     /// syllable, so only the caller can tell them apart. It gets the font's RA and virama, not its
@@ -1739,6 +1768,22 @@ fn only_char(s: &str) -> Option<char> {
 struct Clusters(std::sync::OnceLock<IndicClusters>);
 
 impl PartialEq for Clusters {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// What [`Metrics::is_other_form`] has looked up. Like [`Clusters`] it follows from the other fields.
+#[derive(Debug, Default)]
+struct UsualCodes(std::sync::Mutex<HashMap<char, Option<u32>>>);
+
+impl Clone for UsualCodes {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for UsualCodes {
     fn eq(&self, _: &Self) -> bool {
         true
     }
@@ -2218,8 +2263,9 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
             _ => None,
         };
         // Symbol and ZapfDingbats carry their own built-in encodings, which are not Latin
-        // (ISO 32000-2 9.6.6.1): Symbol code 0x61 is `alpha`, not `a`. We do not hold those two
-        // tables, so with no base encoding named they get no implicit mapping at all. Reporting
+        // (ISO 32000-2 9.6.6.1): Symbol code 0x61 is `alpha`, not `a`. Those hold for the standard
+        // fonts themselves. A program of its own under such a name can number its glyphs as it
+        // likes, so with no base encoding named it gets no implicit mapping at all. Reporting
         // nothing is honest; reporting Latin letters silently corrupts text extraction, find,
         // copy and — because `redact` matches on this map — redaction.
         //
@@ -2228,17 +2274,23 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
         // so suppressing on the flag would lose real text on a large share of real documents.
         // An explicitly named base encoding is a deliberate statement and is always honoured,
         // even on Symbol.
-        let symbolic_builtin = matches!(
-            font.name(b"BaseFont").map(|b| crate::Std14::from_base_font(&String::from_utf8_lossy(b))),
-            Some(Some(crate::Std14::Symbol | crate::Std14::ZapfDingbats))
-        );
+        let standard = font.name(b"BaseFont").and_then(|b| crate::Std14::from_base_font(&String::from_utf8_lossy(b)));
+        let symbolic_builtin = matches!(standard, Some(crate::Std14::Symbol | crate::Std14::ZapfDingbats));
+        let descriptor = dict(doc, font.get(b"FontDescriptor"));
+        let embeds = |key: &[u8]| descriptor.as_ref().is_some_and(|d| d.contains(key));
+        let embedded = embeds(b"FontFile") || embeds(b"FontFile2") || embeds(b"FontFile3");
+        let builtin = match font.name(b"BaseFont") {
+            Some(b"Symbol") if !embedded => Some(&builtin_encodings::SYMBOL),
+            Some(b"ZapfDingbats") if !embedded => Some(&builtin_encodings::ZAPF_DINGBATS),
+            _ => None,
+        };
         let named = named_base_table(base_name.as_deref());
         let table: Option<&[u32; 256]> = match base_name.as_deref() {
             _ if named.is_some() => named,
             // MacExpert is small caps, oldstyle figures and fractions, not Latin at these codes,
             // and we hold no table for it either.
             Some(b"MacExpertEncoding") => None,
-            _ if symbolic_builtin => None,
+            _ if symbolic_builtin => builtin,
             // Standard is the default for a simple font that names no base encoding.
             _ => Some(&crate::encodings::STANDARD),
         };
@@ -2345,7 +2397,8 @@ fn identity_to_unicode() -> Vec<u8> {
 /// drawn with glyph 183, `quoteright`) keeps its reading. The glyph drawn is found the way the
 /// renderer finds it: the Windows (3, 0) and (3, 1) subtables first, with the code and the code at
 /// 0xF000, 0xF100 and 0xF200, then the Macintosh and Unicode-platform ones. The renderer's text
-/// layer reads the same codes the same way (vendored hayro-interpret patch (101)).
+/// layer reads the same codes the same way (vendored hayro-interpret patch (101)). A subset whose
+/// letters are all in another order than that one is read as WinAnsi.
 fn symbolic_mac_roman_texts(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Vec<(u32, String)> {
     use skrifa::GlyphId;
     use skrifa::raw::{TableProvider as _, tables::cmap::PlatformId, tables::post::DEFAULT_GLYPH_NAMES, types::Tag};
@@ -2382,6 +2435,20 @@ fn symbolic_mac_roman_texts(doc: &Document, font: &Dict, reads: &mut Reads<'_>) 
             offsets.iter().find_map(|o| subtable.map_codepoint(code + o).filter(|g| *g != GlyphId::NOTDEF))
         })
     };
+    // A subset that numbers its glyphs in an order of its own (Ghostscript's) shows nothing of the
+    // Macintosh in it. Its codes are those of Windows, where Standard has another character (`Ø`
+    // for `é`) or none (`ö`).
+    let place = |letter: u8| DEFAULT_GLYPH_NAMES.iter().position(|name| name.as_bytes() == [letter]);
+    let letters: Vec<(u8, GlyphId)> =
+        (b'A'..=b'Z').chain(b'a'..=b'z').filter_map(|letter| Some((letter, lookup(u32::from(letter), true)?))).collect();
+    // One or two can stand where they would in that order by chance.
+    let in_place = letters.iter().filter(|(letter, glyph)| place(*letter) == usize::try_from(glyph.to_u32()).ok()).count();
+    let renumbered = letters.len() > 4 && in_place * 4 < letters.len();
+    if renumbered {
+        let shown = |code: u32| Some((code, char::from_u32(*crate::encodings::WIN_ANSI.get(usize::try_from(code).ok()?)?)?));
+        let codes = (0x21..=255u32).filter(|code| lookup(*code, true).is_some());
+        return codes.filter_map(shown).filter(|(_, c)| *c != '\0').map(|(code, c)| (code, c.to_string())).collect();
+    }
     (0..=255u32)
         .filter_map(|code| {
             let drawn = lookup(code, true).or_else(|| lookup(code, false))?;
@@ -2402,6 +2469,7 @@ fn symbolic_mac_roman_texts(doc: &Document, font: &Dict, reads: &mut Reads<'_>) 
         .collect()
 }
 
+mod builtin_encodings;
 #[cfg(test)]
 mod tests;
 
@@ -2630,25 +2698,29 @@ mod encoding_tests {
 
     #[test]
     fn symbol_and_dingbats_are_not_read_as_latin() {
-        // Symbol's built-in encoding puts `alpha` at 0x61. We hold no table for it, so the honest
-        // answer is none at all -- never "a", which would corrupt find, copy and redaction.
-        for base in ["Symbol", "ZapfDingbats", "ABCDEF+Symbol"] {
+        // Symbol's built-in encoding puts `alpha` at 0x61. A subset can have put anything there, so
+        // the honest answer is none at all -- never "a", which would corrupt find, copy and redaction.
+        for (base, shown) in [("Symbol", "\u{3b1}\u{3b2}\u{3b3}"), ("ZapfDingbats", "\u{2741}\u{2742}\u{2747}"), ("ABCDEF+Symbol", "")] {
             let (doc, d) = simple(base, Some(4), None);
-            let m = Metrics::from_dict(&doc, &d);
-            assert_eq!(m.text_of(0x61), None, "{base} must not claim 'a'");
-            assert_eq!(m.decode(b"abg"), "", "{base}");
+            assert_eq!(Metrics::from_dict(&doc, &d).decode(b"abg"), shown, "{base}");
         }
+        // The program of an embedded one can have put anything there too.
+        let (doc, mut d) = simple("Symbol", Some(4), None);
+        let mut descriptor = Dict::new();
+        descriptor.set(b"FontFile3".to_vec(), Object::Int(0));
+        d.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        assert_eq!(Metrics::from_dict(&doc, &d).decode(b"abg"), "");
 
         // MacExpert is small caps and oldstyle figures at these codes, and we hold no table.
         let (doc, d) = simple("Times-Roman", None, Some(Object::name("MacExpertEncoding")));
         let m = Metrics::from_dict(&doc, &d);
         assert_eq!(m.text_of(0x61), None);
 
-        // /Differences still applies on top of a built-in encoding we cannot read.
+        // /Differences still applies on top of a built-in encoding.
         let (doc, d) = simple("Symbol", Some(4), Some(differences(vec![Object::Int(0x61), Object::name("uni03B1")])));
         let m = Metrics::from_dict(&doc, &d);
         assert_eq!(m.text_of(0x61).as_deref(), Some("\u{3b1}"), "the font told us this one");
-        assert_eq!(m.text_of(0x62), None, "and nothing about this one");
+        assert_eq!(m.text_of(0x62).as_deref(), Some("\u{3b2}"), "and this one is as it always is");
     }
 
     #[test]

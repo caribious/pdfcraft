@@ -137,11 +137,61 @@ pub(super) fn own_gaps(lines: &[TextLine], rows: &[Vec<usize>], used: impl Itera
     inside.chain(parted).collect()
 }
 
+/// Where each character of `source` is in `now`, when the edit left it alone.
+pub(super) fn places_of(source: &str, now: &[char]) -> Vec<Option<usize>> {
+    let source: Vec<char> = source.chars().collect();
+    let same = source.iter().zip(now).take_while(|(a, b)| a == b).count();
+    let (rest, now_rest) = (source.get(same..).unwrap_or_default(), now.get(same..).unwrap_or_default());
+    let same_end = rest.iter().rev().zip(now_rest.iter().rev()).take_while(|(a, b)| a == b).count();
+    let (old, new) = (rest.get(..rest.len() - same_end).unwrap_or_default(), now_rest.get(..now_rest.len() - same_end).unwrap_or_default());
+    let mut out: Vec<Option<usize>> = (0..same).map(Some).collect();
+    out.extend(kept_between(old, new).into_iter().map(|place| place.map(|at| same + at)));
+    out.extend((now.len() - same_end..now.len()).map(Some));
+    out
+}
+
+/// The longest run of characters `old` and `new` have in common, in order: where each of `old` is in
+/// `new`. Texts too long to compare have none.
+fn kept_between(old: &[char], new: &[char]) -> Vec<Option<usize>> {
+    const MOST: usize = 1 << 20;
+    let mut out = vec![None; old.len()];
+    if old.is_empty() || new.is_empty() || old.len().saturating_mul(new.len()) > MOST {
+        return out;
+    }
+    // How many characters are in common from `old[i]` and `new[j]` on.
+    let width = new.len() + 1;
+    let mut common = vec![0_u32; (old.len() + 1) * width];
+    let get = |common: &[u32], i: usize, j: usize| common.get(i * width + j).copied().unwrap_or(0);
+    for (i, a) in old.iter().enumerate().rev() {
+        for (j, b) in new.iter().enumerate().rev() {
+            let best = if a == b { get(&common, i + 1, j + 1) + 1 } else { get(&common, i + 1, j).max(get(&common, i, j + 1)) };
+            if let Some(cell) = common.get_mut(i * width + j) {
+                *cell = best;
+            }
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while let (Some(a), Some(b)) = (old.get(i), new.get(j)) {
+        if a == b {
+            if let Some(place) = out.get_mut(i) {
+                *place = Some(j);
+            }
+            (i, j) = (i + 1, j + 1);
+        } else if get(&common, i + 1, j) >= get(&common, i, j + 1) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 /// Gives each space of `gaps` that is still in the draft its own line, `first` and on.
-pub(super) fn mark(chars: &mut [StyledChar], lines: &[TextLine], gaps: &[OwnGap], first: usize) {
+/// `of` is the source line of each character.
+pub(super) fn mark(chars: &mut [StyledChar], of: &[usize], lines: &[TextLine], gaps: &[OwnGap], first: usize) {
     let mut places: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (i, item) in chars.iter().enumerate() {
-        places.entry(item.1).or_default().push(i);
+    for (i, line) in of.iter().enumerate() {
+        places.entry(*line).or_default().push(i);
     }
     for (number, gap) in gaps.iter().enumerate() {
         let at = match gap.at {
@@ -160,20 +210,16 @@ pub(super) fn mark(chars: &mut [StyledChar], lines: &[TextLine], gaps: &[OwnGap]
             }
         };
         let (Some(line), Some(places)) = (lines.get(gap.line), places.get(&gap.line)) else { continue };
-        let source: Vec<char> = line.text.chars().collect();
         let now: Vec<char> = places.iter().filter_map(|i| chars.get(*i)).map(|item| item.0).collect();
-        let Some(at) = line.text.get(..at).map(|before| before.chars().count()) else { continue };
-        let same = source.iter().zip(&now).take_while(|(a, b)| a == b).count();
-        let same_end = source.iter().rev().zip(now.iter().rev()).take_while(|(a, b)| a == b).count();
-        let from_end = source.len() - at;
-        let place = if at < same {
-            Some(at)
-        } else if from_end <= same_end {
-            now.len().checked_sub(from_end)
-        } else {
-            None
-        };
-        if let Some(item) = place.and_then(|place| places.get(place)).and_then(|i| chars.get_mut(*i)).filter(|item| item.0 == ' ') {
+        let Some(nth) = line.text.get(..at).map(|before| before.chars().count()) else { continue };
+        if let Some(item) = places_of(&line.text, &now)
+            .get(nth)
+            .copied()
+            .flatten()
+            .and_then(|place| places.get(place))
+            .and_then(|i| chars.get_mut(*i))
+            .filter(|item| item.0 == ' ')
+        {
             item.1 = first + number;
         }
     }

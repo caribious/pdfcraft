@@ -504,6 +504,9 @@ impl GsSelection {
 }
 
 /// The text-showing operators of one stream with their text, font, box and baseline.
+/// Stands for a glyph whose character the PDF doesn't say.
+pub(crate) const UNREAD: char = '\u{FFFD}';
+
 pub(super) struct Shown {
     pub(super) op: usize,
     pub(super) extra_ops: Vec<usize>,
@@ -529,6 +532,9 @@ pub(super) struct Shown {
     /// Where in `text` each box of `ink` starts. Empty for `/ActualText`, whose words can't be matched
     /// to boxes.
     pub(super) ink_at: Vec<usize>,
+    /// The glyphs that are another form of their character than an edit would write: where in `text`,
+    /// and their code.
+    pub(super) forms: Vec<(usize, u32)>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -888,6 +894,7 @@ impl MarkedContent {
                         first.ink.extend(item.ink);
                     }
                     first.ink_at.clear();
+                    first.forms.clear();
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
@@ -969,6 +976,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     // the next glyph continues the last word.
     let mut words: Vec<(f64, f64)> = Vec::new();
     let mut ink_at: Vec<usize> = Vec::new();
+    let mut forms: Vec<(usize, u32)> = Vec::new();
     let mut in_word = false;
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
@@ -1016,8 +1024,27 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                                 .checked_sub(t.len())
                                 .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
                             text.push_str(t);
+                            let mut letters = t.chars();
+                            if let (Some(ch), None) = (letters.next(), letters.next())
+                                && !blank
+                                && m.is_other_form(code, ch)
+                            {
+                                forms.push((at, code));
+                            }
                         }
-                        None => decodable = false,
+                        None => {
+                            decodable = false;
+                            // A letter the font gives no meaning is on the page all the same: it has
+                            // its place in the text, so an edit beside it can keep it.
+                            if !blank && m.has_outline(code) != Some(false) && m.width(code) > 0.0 {
+                                carry.text_left = carry
+                                    .text_left
+                                    .checked_sub(UNREAD.len_utf8())
+                                    .ok_or_else(|| EditError::Invalid("the page's text is too large to read".into()))?;
+                                text.push(UNREAD);
+                                forms.push((at, code));
+                            }
+                        }
                     }
                     let spacing = ts.char_spacing + if m.is_space(code, len) { ts.word_spacing } else { 0.0 };
                     if let Some(w1) = vertical {
@@ -1142,6 +1169,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         frame,
         ink,
         ink_at,
+        forms,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,
