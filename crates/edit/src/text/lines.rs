@@ -533,7 +533,10 @@ fn text_lines_in(
     let mut carry = Carry::new();
     // The streams are one stream in pieces (§7.8.2), split between any two tokens: parse them
     // joined, so an operator whose operands end one piece still has them.
-    let pieces = joined(&content_streams(doc, &p.dict)?);
+    // A check of what the glyphs show goes by the operators the file has, which its other readings of
+    // the page count too.
+    let streams = if actual_text { content_streams(doc, &p.dict)? } else { streams_as_written(doc, &p.dict, &mut DecodeBudget::page())? };
+    let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     let properties = res.get(b"Properties").and_then(|o| doc.dict(o)).unwrap_or_default();
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
