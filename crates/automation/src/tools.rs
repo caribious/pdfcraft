@@ -1701,6 +1701,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1] in points from the top-left of the displayed page: read only that part. Needs exactly one page." },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Batch: leave whole files that already contain text alone (they come back skipped, not read)." },
+                    "misplaced_text": { "type": "boolean", "description": "Read a scan whose invisible text lies beside the words in its picture, and put the new words in its place (default false)." },
                     "force_ocr": { "type": "boolean", "description": "Read pages and files even when the skip options would leave them alone (default false)." },
                     "auto_rotate": { "type": "boolean", "description": "Turn pages scanned sideways or upside down upright before reading (default false)." },
                     "deskew": { "type": "boolean", "description": "Straighten skewed text lines before reading (default false)." },

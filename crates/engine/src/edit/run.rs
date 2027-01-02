@@ -185,6 +185,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MarkUntaggedArtifact { .. }
         | Edit::LayoutTableToBlocks { .. }
         | Edit::AddOcrText { .. }
+        | Edit::RemoveInvisibleText { .. }
         | Edit::EnhanceScan { .. }
         | Edit::SetDocumentScript { .. }
         | Edit::SetFieldScript { .. }
@@ -1135,6 +1136,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
         Edit::UnembedFonts { fonts, keep_subset_tag } => cx.unembedded = Some(unembed_fonts(doc, fonts, *keep_subset_tag)?),
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
+        Edit::RemoveInvisibleText { page } => pdfcraft_edit::remove_invisible_text(doc, *page)?,
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;
         }

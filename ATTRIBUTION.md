@@ -4,7 +4,7 @@
 
 Every asset PdfCraft includes, bundles or uses to build its published material, with its author, source and licence. The policy is in [AGENTS.md](AGENTS.md) §1. The machine-readable list, with the SHA-256 of every asset, is [ATTRIBUTION.toml](ATTRIBUTION.toml). Licence texts are kept beside the assets and summarised in [NOTICE](NOTICE).
 
-## In this repository (160)
+## In this repository (161)
 
 | Asset | Title | Author | Licence | Source | Used for |
 |---|---|---|---|---|---|
@@ -108,6 +108,7 @@ Every asset PdfCraft includes, bundles or uses to build its published material, 
 | `assets/fonts/lookalike/Caladea-BoldItalic.ttf` | Caladea Bold Italic | Huerta Tipografia | Apache-2.0 | The font's own name table (Copyright (c) 2012 Huerta Tipografia, version 1.002) | Stands in for Cambria where an edited PDF lacks a letter; embedded via crates/fonts/src/lookalike.rs |
 | `packaging/web/caripdf/e2e/proefafschrift.pdf` | Synthetic bank statement for the web e2e tests | PdfCraft contributors | MIT OR Apache-2.0 | Written by packaging/web/caripdf/e2e/maak-proefafschrift.py | Test input of packaging/web/caripdf/e2e; never shipped |
 | `packaging/web/caripdf/e2e/proefletters.pdf` | Three made-up lines of Helvetica for the web e2e tests | PdfCraft contributors | MIT OR Apache-2.0 | this repository | Test input of packaging/web/caripdf/e2e; never shipped |
+| `packaging/web/caripdf/e2e/proefscheef.pdf` | Synthetic scan with its text layer a line too low, for the web e2e tests | PdfCraft contributors | MIT OR Apache-2.0 | Written by packaging/web/caripdf/e2e/maak-proefscheef.py | Test input of packaging/web/caripdf/e2e; never shipped |
 | `packaging/web/caripdf/e2e/proefsoorten.pdf` | Made-up text in several kinds of fonts for the web e2e tests | PdfCraft contributors | MIT OR Apache-2.0 | Written by packaging/web/caripdf/e2e/maak-proefsoorten.py | Test input of packaging/web/caripdf/e2e; never shipped |
 | `docs/brand/artcraft-logo-white.png` | ArtCraft brand: artcraft-logo-white | ArtCraft Team | LicenseRef-Storyteller-Trademark | ArtCraft Team brand assets (provided by the project owner, 2026-10-01; identical copies in storytold/photocraft) | ArtCraft branding next to the community links (About dialog, Help menu, home screen) and in docs. ArtCraft Team trademark, not open source; may be used only unmodified within PdfCraft; forks and modified versions must remove it. |
 | `docs/brand/artcraft-logo-white.svg` | ArtCraft brand: artcraft-logo-white | ArtCraft Team | LicenseRef-Storyteller-Trademark | ArtCraft Team brand assets (provided by the project owner, 2026-10-01; identical copies in storytold/photocraft) | ArtCraft branding next to the community links (About dialog, Help menu, home screen) and in docs. ArtCraft Team trademark, not open source; may be used only unmodified within PdfCraft; forks and modified versions must remove it. |

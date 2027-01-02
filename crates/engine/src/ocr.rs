@@ -129,6 +129,10 @@ pub struct OcrSettings {
     /// least [`FILLED_SCAN_WORDS`] and outnumber the page's own; otherwise the page is skipped as
     /// a page with text (a flyer with a background picture), and nothing changes. Edit uses it.
     pub filled_scans: bool,
+    /// With `skip_text_pages`: read a scan anyway whose invisible text lies beside the words in its
+    /// picture, as some scanning apps leave it: clicking a word there picks another. The new words take its
+    /// place, when there are about as many. Edit uses it.
+    pub misplaced_text: bool,
     /// Leave whole files that already have text alone (the batch flow's "Skip files that
     /// already contain text"; a skipped file is its own result bucket, never an OCR success).
     pub skip_text_files: bool,
@@ -218,6 +222,116 @@ fn own_words(r: &mut PageRenderer, page: usize) -> usize {
     words
 }
 
+/// Whether most of `words`, the page's invisible text, lie beside the words its picture shows.
+fn beside_ink(r: &mut PageRenderer, page: usize, words: &[[f32; 4]]) -> bool {
+    const SCALE: f32 = 2.0;
+    if words.len() < 10 {
+        return false;
+    }
+    let shot = r.render(RenderRequest { page, scale: SCALE, ..Default::default() });
+    if shot.error.is_some() {
+        return false;
+    }
+    let (w, h) = (shot.width as usize, shot.height as usize);
+    let grey: Vec<u8> =
+        shot.rgba.as_chunks::<4>().0.iter().map(|[r, g, b, _]| ((u32::from(*r) * 3 + u32::from(*g) * 6 + u32::from(*b)) / 10) as u8).collect();
+    let on = words.iter().filter(|r| on_its_word(&grey, w, h, r.map(|v| (v * SCALE).max(0.0) as usize))).count();
+    // Most words of text put where they are start and end on theirs; of text put a line off, a few do.
+    on * 2 < words.len()
+}
+
+/// The boxes of the words of `text` with three letters or more, in view space.
+fn words_of(text: &pdfcraft_render::PageText) -> Vec<[f32; 4]> {
+    let mut words: Vec<([f32; 4], usize, usize)> = Vec::new();
+    let mut open = false;
+    for (i, g) in text.glyphs.iter().enumerate() {
+        if g.text.trim().is_empty() {
+            open = false;
+            continue;
+        }
+        let line = text.line_of.get(i).map_or(0, |l| *l as usize);
+        let breaks = text.space_before.get(i).copied().unwrap_or(false);
+        let letters = g.text.chars().filter(|c| c.is_alphanumeric()).count();
+        match words.last_mut().filter(|(_, _, l)| open && !breaks && *l == line) {
+            Some((r, n, _)) => {
+                *r = [r[0].min(g.rect[0]), r[1].min(g.rect[1]), r[2].max(g.rect[2]), r[3].max(g.rect[3])];
+                *n += letters;
+            }
+            None => words.push((g.rect, letters, line)),
+        }
+        open = true;
+    }
+    words.into_iter().filter(|(_, n, _)| *n >= 3).map(|(r, ..)| r).collect()
+}
+
+/// The quarter turns clockwise that put most of `text` upright.
+fn turns_of(text: &pdfcraft_render::PageText) -> u32 {
+    let mut ways = [0usize; 4];
+    for g in &text.glyphs {
+        let [x, y] = g.direction;
+        let way = match (x.abs() >= y.abs(), x >= 0.0, y >= 0.0) {
+            (true, true, _) => 0,
+            (true, false, _) => 2,
+            (false, _, true) => 3,
+            (false, _, false) => 1,
+        };
+        if let Some(n) = ways.get_mut(way) {
+            *n += 1;
+        }
+    }
+    (0..4u32).rev().max_by_key(|k| ways.get(*k as usize)).unwrap_or(0)
+}
+
+/// Whether the word at `word` lies on a word of ink of `grey` (`w` × `h`): the line nearest the middle of
+/// the box is about its height and has its own middle there too, and a word starts and ends where it does.
+fn on_its_word(grey: &[u8], w: usize, h: usize, word: [usize; 4]) -> bool {
+    let [x0, y0, x1, y1] = [word[0].min(w), word[1].min(h), word[2].min(w), word[3].min(h)];
+    if x1 < x0 + 4 || y1 < y0 + 4 {
+        return false;
+    }
+    // Text that runs down the page has its lines beside each other.
+    let down = (y1 - y0) * 2 > (x1 - x0) * 3;
+    let ((from, to), lines) = if down { ((x0, x1), w) } else { ((y0, y1), h) };
+    let at = |x: usize, y: usize| grey.get(y * w + x).copied().unwrap_or(255);
+    let mut near: Vec<u8> =
+        (y0.saturating_sub(9)..(y1 + 9).min(h)).flat_map(|y| (x0.saturating_sub(9)..(x1 + 9).min(w)).map(move |x| at(x, y))).collect();
+    near.sort_unstable();
+    let paper = near.get(near.len() * 4 / 5).copied().unwrap_or(255);
+    let dark = |v: u8| v < paper.saturating_sub(50);
+    let tall = to - from;
+    let (first, last) = (from.saturating_sub(tall / 2), (to + tall / 2).min(lines));
+    let rows: Vec<usize> = (first..last)
+        .map(|k| if down { (y0..y1).filter(|y| dark(at(k, *y))).count() } else { (x0..x1).filter(|x| dark(at(*x, k))).count() })
+        .collect();
+    let mut inner: Vec<usize> = rows.iter().skip(from - first).take(tall).copied().collect();
+    inner.sort_unstable();
+    let top = inner.iter().rev().nth((tall / 4).max(1) - 1).copied().unwrap_or(0);
+    if top < 3 {
+        return false;
+    }
+    let inked = |k: usize| rows.get(k).is_some_and(|n| *n * 50 > top * 9);
+    let middle = from - first + tall / 2;
+    let Some(k) = (from - first..to - first).filter(|k| inked(*k)).min_by_key(|k| k.abs_diff(middle)) else { return false };
+    let a = (0..=k).rev().take_while(|k| inked(*k)).last().unwrap_or(k);
+    let z = (k..rows.len()).take_while(|k| inked(*k)).last().unwrap_or(k);
+    let (centre, high) = ((a + z) as f32 / 2.0 - (from - first) as f32, (z + 1 - a) as f32);
+    let t = tall as f32;
+    if !(0.25 * t..=0.75 * t).contains(&centre) || !(0.35 * t..=1.35 * t).contains(&high) {
+        return false;
+    }
+    // And it is one word there: paper at either end, and no space between.
+    let (start, end, along) = if down { (y0, y1, h) } else { (x0, x1, w) };
+    let blank = |p: usize| p >= along || !(first + a..=first + z).any(|k| dark(if down { at(k, p) } else { at(p, k) }));
+    let edge = (tall / 5).max(2);
+    let ends = |p: usize| p < edge || (p - edge..p + edge).any(blank);
+    let (mut gap, mut widest) = (0, 0);
+    for p in start + edge..end.saturating_sub(edge) {
+        gap = if blank(p) { gap + 1 } else { 0 };
+        widest = widest.max(gap);
+    }
+    ends(start) && ends(end) && widest as f32 <= 0.22 * t
+}
+
 /// How much of `word` the `text` boxes cover, from 0 to 1. Boxes are `[x0, y0, x1, y1]` in page
 /// view space. Overlaps between the text boxes are counted twice (glyphs rarely overlap), so the
 /// sum is capped at the whole word.
@@ -241,6 +355,7 @@ impl Default for OcrSettings {
             skip_text_pages: true,
             native_text_only: false,
             filled_scans: false,
+            misplaced_text: false,
             skip_text_files: false,
             force_ocr: false,
             engine: EngineChoice::default(),
@@ -265,6 +380,9 @@ pub struct OcrPage {
     pub words: Vec<PlacedWord>,
     /// Words recognised but left out because the page's own text already has them there.
     pub already_on_page: usize,
+    /// The words take the place of the page's invisible text, which lies beside what it reads
+    /// ([`OcrSettings::misplaced_text`]).
+    pub replaces: bool,
     /// Why the page was not read, if it was skipped.
     pub skipped: Option<String>,
     /// Notes about a partial reading: the words stand, but something on the way did not (an
@@ -732,6 +850,8 @@ pub struct OcrJob {
     /// Per page: the render scale (pixels per point) that shows its images at their own
     /// resolution, if it has any.
     native: Vec<Option<f32>>,
+    /// The pages whose only text is invisible ([`OcrSettings::misplaced_text`]).
+    unseen: Vec<usize>,
     pub pages: Vec<usize>,
     pub settings: OcrSettings,
     /// What to check before applying this job's result.
@@ -878,18 +998,22 @@ impl OcrSteps {
 
     fn prepare(&mut self, page: usize, info: PageInfo) -> Result<OcrShot, OcrPage> {
         let settings = &self.job.settings;
-        let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), notes: Vec::new() };
+        let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, replaces: false, skipped: Some(why.into()), notes: Vec::new() };
         let r = &mut self.renderer;
         // The boxes of all text on the page, in view space: an earlier OCR layer's, and words
         // only /ActualText names, so neither is read again.
-        let existing: Vec<[f32; 4]> = r
-            .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
-            .text
+        let text = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text;
+        let misplaced = self.job.unseen.contains(&page).then(|| text.as_deref().map(words_of)).flatten().filter(|words| beside_ink(r, page, words));
+        // That text says which way the page was scanned.
+        let turns = text.as_deref().filter(|_| misplaced.is_some()).map_or(0, turns_of);
+        let existing: Vec<[f32; 4]> = text
+            .filter(|_| misplaced.is_none())
             .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
             .unwrap_or_default();
         // A page with text of its own: skipped, or with `filled_scans` read and kept only when its
         // picture holds more words than that text.
-        let mut min_words = 0;
+        // In place of text that lies beside the words: as good as all of them must have been read.
+        let mut min_words = misplaced.as_ref().map_or(0, |words| words.len() * 2 / 3);
         if settings.skip_text_pages && !settings.force_ocr && !existing.is_empty() {
             let own = own_words(r, page);
             if own > 0 {
@@ -930,6 +1054,7 @@ impl OcrSteps {
             scale * 72.0 / self.job.sheet_fit(page),
             &pdfcraft_ocr::preprocess::PreprocessOptions {
                 auto_rotate: settings.auto_rotate,
+                turns,
                 deskew: settings.deskew,
                 denoise: settings.denoise,
                 binarize: settings.binarize,
@@ -944,6 +1069,7 @@ impl OcrSteps {
             pixels_per_point: shot.width as f32 / info.width.max(1e-3),
             info,
             existing,
+            replaces: misplaced.is_some(),
             min_words,
             strategy: settings.strategy,
             options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
@@ -968,6 +1094,7 @@ pub struct OcrShot {
     info: PageInfo,
     /// The boxes of the page's own text, in view space.
     existing: Vec<[f32; 4]>,
+    replaces: bool,
     /// The fewest new words that make the reading stand ([`OcrSettings::filled_scans`]); 0: any.
     min_words: usize,
     strategy: MergeStrategy,
@@ -1008,7 +1135,7 @@ impl OcrShot {
         let page = self.page;
         let outcome = match outcome {
             Ok(o) => o,
-            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(e), notes: Vec::new() },
+            Err(e) => return OcrPage { page, words: Vec::new(), already_on_page: 0, replaces: false, skipped: Some(e), notes: Vec::new() },
         };
         let (info, inverse, offset, scale) = (&self.info, self.inverse, self.offset, self.pixels_per_point);
         let to_user = |x: f32, y: f32| {
@@ -1066,9 +1193,9 @@ impl OcrShot {
         // A page with text of its own whose picture holds too few words is a page with text, left
         // as it was.
         if words.len() < self.min_words {
-            return OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(HAS_TEXT.into()), notes: Vec::new() };
+            return OcrPage { page, words: Vec::new(), already_on_page: 0, replaces: false, skipped: Some(HAS_TEXT.into()), notes: Vec::new() };
         }
-        OcrPage { page, words, already_on_page: already.len(), skipped: None, notes }
+        OcrPage { page, words, already_on_page: already.len(), replaces: self.replaces, skipped: None, notes }
     }
 }
 
@@ -1131,13 +1258,34 @@ impl Session {
             })
             .collect();
         let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
-        Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })
+        let unseen = if settings.misplaced_text && !settings.force_ocr && settings.region.is_none() {
+            let cos = doc.editor.as_ref().map(|e| &e.cos);
+            pages.iter().copied().filter(|p| cos.is_some_and(|cos| pdfcraft_edit::only_invisible_text(cos, *p))).collect()
+        } else {
+            Vec::new()
+        };
+        Some(OcrJob {
+            unseen,
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            infos: doc.info.pages.clone(),
+            native,
+            pages,
+            settings,
+            guard,
+        })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
-        let edits: Vec<Edit> =
-            found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
+        let edits: Vec<Edit> = found
+            .iter()
+            .filter(|p| !p.words.is_empty())
+            .flat_map(|p| {
+                let old = p.replaces.then_some(Edit::RemoveInvisibleText { page: p.page });
+                old.into_iter().chain([Edit::AddOcrText { page: p.page, words: p.words.clone() }])
+            })
+            .collect();
         let words = found.iter().map(|p| p.words.len()).sum();
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Recognize text".into(), edits })?;
@@ -1406,6 +1554,7 @@ impl FileJob {
                 .iter()
                 .map(|&page| OcrPage {
                     already_on_page: 0,
+                    replaces: false,
                     page,
                     words: Vec::new(),
                     skipped: Some("the file already contains text".into()),
@@ -1471,6 +1620,64 @@ mod tests {
             content.len()
         );
         Arc::new(pdf.into_bytes())
+    }
+
+    /// Six lines of what looks like three words each, and their invisible text `aside` points to the
+    /// right of them and `beside` below.
+    fn scan([aside, beside]: [i32; 2], rest: &str) -> Arc<Vec<u8>> {
+        let mut content = String::new();
+        for line in 0..6 {
+            let y = 270 - line * 40;
+            (0..24).for_each(|n| content.push_str(&format!("{} {y} 6.5 9 re f ", f64::from(20 + n / 8 * 81) + f64::from(n % 8) * 8.4)));
+            (0..3).for_each(|n| content.push_str(&format!("BT 3 Tr /F1 12 Tf {} {} Td (Loremipsum) Tj ET ", 20 + n * 81 + aside, y - beside)));
+        }
+        page(&(content + rest))
+    }
+
+    /// The text some scanning apps leave lies beside the words in the picture: Edit then picked another
+    /// word than the one clicked. Such a page is read anew and the new words take the old ones' place, as
+    /// one step; text that is where it belongs stays.
+    #[test]
+    fn text_beside_the_words_of_a_scan_is_read_anew() {
+        let settings = OcrSettings { native_text_only: true, misplaced_text: true, ..Default::default() };
+        let mut s = Session::new();
+        let mut shot = |bytes: Arc<Vec<u8>>, settings: &OcrSettings| {
+            let id = s.open("scan.pdf", None, bytes, None).unwrap();
+            let job = s.ocr_job(id, &[0], settings.clone()).unwrap();
+            (id, job.steps().next_page().unwrap())
+        };
+        assert!(shot(scan([0, 0], ""), &settings).1.is_err(), "text on its words stays");
+        assert!(shot(scan([30, 0], ""), &settings).1.is_ok(), "text that starts and ends amid words is beside them");
+        assert!(shot(scan([0, 18], ""), &OcrSettings { misplaced_text: false, ..settings.clone() }).1.is_err(), "only when asked");
+        assert!(shot(scan([0, 18], "BT 0 Tr /F1 12 Tf 20 10 Td (Typed) Tj ET"), &settings).1.is_err(), "text that shows is the page's own");
+        let (id, read) = shot(scan([0, 18], ""), &settings);
+        let read = read.unwrap();
+        let k = read.pixels_per_point;
+        let word = |n: usize| {
+            let (x, y) = (20.0 + 81.0 * (n % 3) as f32, 20.0 + 40.0 * (n / 3) as f32);
+            pdfcraft_ocr::Word::new("Dolor", [x * k, y * k, (x + 68.0) * k, (y + 11.0) * k], "test")
+        };
+        let lines = |n: usize| Ok(StrategyOutcome { lines: vec![pdfcraft_ocr::Line { words: (0..n).map(word).collect() }], ..Default::default() });
+        assert!(read.place(lines(4)).words.is_empty(), "a few words are no better than what is there");
+        // A page on its side: the old text says so, and the picture is read upright.
+        let whole = String::from_utf8(scan([0, 18], "").to_vec()).unwrap();
+        let (from, to) = (whole.find("stream\n").unwrap() + 7, whole.find("\nendstream").unwrap());
+        let (_, side) = shot(page(&format!("q 0 -1 1 0 0 300 cm {} Q", &whole[from..to])), &settings);
+        let words = side.unwrap().place(lines(18)).words;
+        assert!(words.len() == 18 && words.iter().all(|w| w.across[1] < -w.across[0].abs() * 20.0), "the words run down the page");
+        let found = read.place(lines(18));
+        assert_eq!(s.apply_ocr(id, &[found]).unwrap(), 18);
+        let text = |s: &Session| {
+            pdfcraft_edit::text::text_blocks(&s.get(id).unwrap().editor.as_ref().unwrap().cos, 0)
+                .unwrap()
+                .into_iter()
+                .map(|b| b.text)
+                .collect::<String>()
+        };
+        assert!(text(&s).contains("Dolor") && !text(&s).contains("Lorem"), "{}", text(&s));
+        assert_eq!(s.get(id).unwrap().can_undo(), Some("Recognize text"));
+        s.undo(id).unwrap();
+        assert!(text(&s).contains("Lorem") && !text(&s).contains("Dolor"), "one step back");
     }
 
     #[test]
@@ -1692,6 +1899,7 @@ mod tests {
         };
         let page = OcrPage {
             already_on_page: 0,
+            replaces: false,
             page: 0,
             words: vec![word("a", Some(95.0)), word("b", Some(50.0)), word("c", None), word("d", Some(69.0))],
             skipped: None,
@@ -2104,6 +2312,7 @@ mod tests {
         };
         let page = |n: usize, confs: &[f32], skipped: Option<&str>| OcrPage {
             already_on_page: 0,
+            replaces: false,
             page: n,
             words: confs.iter().map(|c| word(*c)).collect(),
             skipped: skipped.map(str::to_string),
@@ -2129,7 +2338,8 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("src.pdf", None, Arc::new(fixture(2)), None).unwrap();
         assert!(
-            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![], skipped: None, notes: Vec::new() }]).is_err(),
+            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, replaces: false, page: 0, words: vec![], skipped: None, notes: Vec::new() }])
+                .is_err(),
             "zero words are refused"
         );
         let info = s.get(id).unwrap().info.pages[0].clone();
@@ -2146,8 +2356,8 @@ mod tests {
             look: Default::default(),
         };
         let found = vec![
-            OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() },
-            OcrPage { already_on_page: 0, page: 1, words: vec![], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, replaces: false, page: 0, words: vec![w], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, replaces: false, page: 1, words: vec![], skipped: None, notes: Vec::new() },
         ];
         let before = s.get(id).unwrap().bytes.clone();
         let bytes = s.editable_ocr_bytes(id, &found).unwrap();
@@ -2188,7 +2398,9 @@ mod tests {
             source: "ocrs".into(),
             look: Default::default(),
         };
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes = s
+            .editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, replaces: false, page: 0, words: vec![w], skipped: None, notes: Vec::new() }])
+            .unwrap();
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let otext = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2354,7 +2566,7 @@ mod tests {
             source: "test".into(),
             look: Default::default(),
         };
-        let page = |page, words| OcrPage { already_on_page: 0, page, words, skipped: None, notes: Vec::new() };
+        let page = |page, words| OcrPage { already_on_page: 0, replaces: false, page, words, skipped: None, notes: Vec::new() };
         let mut invalid = word.clone();
         invalid.origin[0] = f64::INFINITY;
         let mut long = word.clone();
@@ -2385,7 +2597,9 @@ mod tests {
             source: "ocrs".into(),
             look: Default::default(),
         };
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words: vec![w], skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes = s
+            .editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, replaces: false, page: 0, words: vec![w], skipped: None, notes: Vec::new() }])
+            .unwrap();
         let mut out = Session::new();
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let text = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2419,7 +2633,8 @@ mod tests {
             look: Default::default(),
         };
         let words = vec![word("Привет", 250.0, 80.0), word("Hello", 100.0, 50.0)];
-        let bytes = s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, page: 0, words, skipped: None, notes: Vec::new() }]).unwrap();
+        let bytes =
+            s.editable_ocr_bytes(id, &[OcrPage { already_on_page: 0, replaces: false, page: 0, words, skipped: None, notes: Vec::new() }]).unwrap();
         let mut out = Session::new().with_clock(|| 1_700_000_000);
         let oid = out.open("ocr.pdf", None, bytes, None).unwrap();
         let before = crate::tests::page_texts(&out, oid)[0].clone();
@@ -2473,8 +2688,8 @@ mod tests {
         // Different scripts, so each page's words live in different planned fonts (and page 2
         // would inherit page 1's codes under page-local indexing into the shared plan).
         let found = vec![
-            OcrPage { already_on_page: 0, page: 0, words: vec![word("日本語")], skipped: None, notes: Vec::new() },
-            OcrPage { already_on_page: 0, page: 1, words: vec![word("Привет")], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, replaces: false, page: 0, words: vec![word("日本語")], skipped: None, notes: Vec::new() },
+            OcrPage { already_on_page: 0, replaces: false, page: 1, words: vec![word("Привет")], skipped: None, notes: Vec::new() },
         ];
         let bytes = s.editable_ocr_bytes(id, &found).unwrap();
         let mut out = Session::new();

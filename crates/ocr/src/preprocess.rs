@@ -21,6 +21,8 @@ use crate::{MAX_PIXELS, MAX_SIDE, OcrError, OcrImage};
 pub struct PreprocessOptions {
     /// Detect pages scanned at 90°/180°/270° and turn them upright.
     pub auto_rotate: bool,
+    /// The quarter turns clockwise (1–3) that turn the page upright, when they are known; 0: none are.
+    pub turns: u32,
     /// Straighten skewed text lines.
     pub deskew: bool,
     /// 3×3 median filter (salt-and-pepper noise).
@@ -66,9 +68,9 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
         dpi = 300.0;
     }
     // (b) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images).
-    if options.auto_rotate {
+    if options.auto_rotate || options.turns != 0 {
         let (w, h) = (current.width, current.height);
-        let turns = detect_orientation(&current);
+        let turns = if options.turns == 0 { detect_orientation(&current) } else { options.turns % 4 };
         if turns != 0 {
             current = rotate_quarter_turns(&current, turns);
             inverse = compose(&inverse, &inverse_quarter_turns(turns, w, h));
@@ -749,7 +751,7 @@ mod tests {
     #[test]
     fn blank_pages_are_a_noop() {
         let src = white(200, 200);
-        let p = preprocess(src, 300.0, &PreprocessOptions { auto_rotate: true, deskew: true, denoise: true, binarize: true }).unwrap();
+        let p = preprocess(src, 300.0, &PreprocessOptions { auto_rotate: true, turns: 0, deskew: true, denoise: true, binarize: true }).unwrap();
         assert_eq!(p.inverse_transform, InverseTransform::identity());
     }
 
@@ -888,7 +890,7 @@ mod tests {
     #[test]
     fn hostile_inputs_never_panic() {
         let tiny = white(1, 1);
-        let all = PreprocessOptions { auto_rotate: true, deskew: true, denoise: true, binarize: true };
+        let all = PreprocessOptions { auto_rotate: true, turns: 0, deskew: true, denoise: true, binarize: true };
         let p = preprocess(tiny, 300.0, &all).unwrap();
         assert_eq!((p.image.width, p.image.height), (1, 1));
         // All-black: no paper, nothing to judge.

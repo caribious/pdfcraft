@@ -1111,6 +1111,17 @@ usage = "Test input of packaging/web/caripdf/e2e; never shipped"
 sha256 = "ec9fab9ecebac2b3fb03657e8167cb542cff148ad257656659b97bdc8db578a4"
 
 [[asset]]
+path = "packaging/web/caripdf/e2e/proefscheef.pdf"
+title = "Synthetic scan with its text layer a line too low, for the web e2e tests"
+author = "PdfCraft contributors"
+source = "Written by packaging/web/caripdf/e2e/maak-proefscheef.py"
+licence = "MIT OR Apache-2.0"
+licence_file = "LICENSE-MIT"
+kind = "test"
+usage = "Test input of packaging/web/caripdf/e2e; never shipped"
+sha256 = "9de423acd3f31001bc7caf2b40c7cb7db48c6f9b08c9e6494739ba540af654e6"
+
+[[asset]]
 path = "packaging/web/caripdf/e2e/proefsoorten.pdf"
 title = "Made-up text in several kinds of fonts for the web e2e tests"
 author = "PdfCraft contributors"

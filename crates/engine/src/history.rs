@@ -116,6 +116,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         // Recognized text is an invisible text layer stamped on its page, with its font in the
         // page's resources (#6310): a full re-inspection made applying one word cost seconds on
         // a large file.
+        | Edit::RemoveInvisibleText { .. }
         | Edit::AddOcrText { .. } => Scope::Content,
         Edit::Batch { edits, .. } => {
             let mut scopes = edits.iter().map(scope_of);

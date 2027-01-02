@@ -12489,7 +12489,10 @@ fn ocr_words_refresh_only_the_page_content_they_add() {
         source: "ocrs".into(),
         look: Default::default(),
     };
-    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 1, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    assert_eq!(
+        s.apply_ocr(id, &[OcrPage { page: 1, words: vec![word], already_on_page: 0, replaces: false, skipped: None, notes: Vec::new() }]).unwrap(),
+        1
+    );
     assert_eq!(take_full_refreshes(), 0, "applying OCR words doesn't re-inspect the document");
     let after = s.get(id).unwrap();
     assert_eq!(format!("{:?}", (&after.info.pages, &after.info.annotations, &after.info.fields, &after.links, after.marks())), view);

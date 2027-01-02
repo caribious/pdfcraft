@@ -561,6 +561,10 @@ pub enum Edit {
         page: usize,
         words: Vec<pdfcraft_ocr::PlacedWord>,
     },
+    /// Take the invisible text off `page`, all of whose text is invisible, before it is read anew.
+    RemoveInvisibleText {
+        page: usize,
+    },
     /// Scan & OCR ▸ Enhance ▸ Scanned document: put the scan images
     /// [`ScanCleanJob::run`](crate::scan_clean::ScanCleanJob::run) cleaned in place of the old
     /// ones (each object must still be an image). Built by

@@ -46,8 +46,10 @@ pub use backdrop::{Backdrop, backdrops_left_off, page_backdrop, page_backdrops, 
 pub use text::strip_subset_tag;
 mod background;
 pub use background::page_background;
+mod invisible_text;
 mod rules;
 mod scan_ink;
+pub use invisible_text::{only_invisible_text, remove_invisible_text};
 pub use rules::page_rules;
 pub use scan_ink::{LiftedInk, has_lifted_ink, move_lifted_ink, place_lifted_ink};
 pub mod objects;

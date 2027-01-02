@@ -32,6 +32,7 @@ impl Automation {
         }
         for (key, flag) in [
             ("auto_rotate", &mut settings.auto_rotate),
+            ("misplaced_text", &mut settings.misplaced_text),
             ("deskew", &mut settings.deskew),
             ("denoise", &mut settings.denoise),
             ("binarize", &mut settings.binarize),

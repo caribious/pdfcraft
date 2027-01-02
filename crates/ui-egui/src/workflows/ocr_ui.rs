@@ -588,6 +588,8 @@ impl PdfCraftApp {
         settings.skip_text_pages = true;
         settings.native_text_only = true;
         settings.filled_scans = true;
+        // Nor does text a scanning app put beside the words it read: that is read anew.
+        settings.misplaced_text = true;
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 
@@ -1293,7 +1295,7 @@ mod tests {
             source: "ocrs".into(),
             look: Default::default(),
         };
-        OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes }
+        OcrPage { page: 0, words: vec![word], already_on_page: 0, replaces: false, skipped: None, notes }
     }
 
     /// A run on the active document, as the start of one leaves it.
@@ -1468,7 +1470,7 @@ mod tests {
             bold: false,
             look: Default::default(),
         };
-        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
+        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, replaces: false, skipped: None, notes: Vec::new() };
         app.ocr_run = Some(run_of(app, automatic, false));
         deliver(app, jobs, doc, Ok(vec![page]));
         app.poll_ocr(&egui::Context::default());
