@@ -613,7 +613,7 @@ fn text_lines_in(
                 l.text.push(' ');
             }
             l.run_fonts.push(RunFont::new(l.text.len(), &s));
-            l.add_forms(&s);
+            l.add_forms(&s, if spaced { 0.0 } else { gap - s.tracking });
             l.text.push_str(&s.text);
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
@@ -641,6 +641,7 @@ fn text_lines_in(
                 font_id: s.font_id.clone(),
                 run_fonts: vec![RunFont::new(0, &s)],
                 forms: OtherForm::all(&s, 0),
+                kerns: s.kerns.clone(),
                 size: s.size,
                 em: s.em,
                 bold: s.bold,
@@ -696,6 +697,7 @@ fn text_lines_in(
         if l.text != shown {
             l.runs.clear();
             l.forms.clear();
+            l.kerns.clear();
         }
     }
     // Lines of only spaces aren't editable text.
@@ -758,10 +760,33 @@ impl OtherForm {
 }
 
 impl TextLine {
-    /// Takes over the forms of `s`, before its text is added.
-    fn add_forms(&mut self, s: &Shown) {
+    /// Takes over the forms and the kerning of `s`, before its text is added `gap` after the line's.
+    fn add_forms(&mut self, s: &Shown, gap: f64) {
         let forms = OtherForm::all(s, self.text.len());
         self.forms.extend(forms);
+        let start = self.text.len();
+        // A browser places each letter by itself: what it moves one is its kerning.
+        let apart = gap / (self.size * s.state.scale.abs());
+        let touching = !self.text.ends_with(char::is_whitespace) && !self.text.is_empty() && !s.text.starts_with(char::is_whitespace);
+        if touching && !s.visual_order && (0.002..0.2).contains(&apart.abs()) {
+            self.kerns.push((start, apart));
+        }
+        // A scan's text layer spaces the letters of each word by itself: more or less than the line's
+        // first word is a part of their kerning.
+        let own = s.state.char_spacing / s.state.size;
+        let more = self.origin.state.font.as_ref().map_or(0.0, |(_, size)| own - self.origin.state.char_spacing / size);
+        if !more.is_finite() || more.abs() < 1e-4 || s.visual_order {
+            self.kerns.extend(s.kerns.iter().map(|(at, em)| (start + at, *em)));
+            return;
+        }
+        let mut before = ' ';
+        for (at, ch) in s.text.char_indices() {
+            if !before.is_whitespace() && !ch.is_whitespace() {
+                let own = s.kerns.iter().find(|(kern, _)| *kern == at).map_or(0.0, |(_, em)| *em);
+                self.kerns.push((start + at, own + more));
+            }
+            before = ch;
+        }
     }
 }
 
@@ -898,6 +923,7 @@ fn read_visual_indic_fonts(lines: &mut [TextLine]) {
             l.runs = reordered_runs(&l.runs, &fonts, &l.text, &text, moved);
             l.text = text;
             l.forms.clear();
+            l.kerns.clear();
         }
     }
 }
@@ -1021,7 +1047,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             l.text.push(' ');
         }
         l.run_fonts.push(RunFont::new(l.text.len(), &s));
-        l.add_forms(&s);
+        l.add_forms(&s, if spaced { 0.0 } else { gap - s.tracking });
         l.text.push_str(&s.text);
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
@@ -1048,6 +1074,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             font_id: s.font_id.clone(),
             run_fonts: vec![RunFont::new(0, &s)],
             forms: OtherForm::all(&s, 0),
+            kerns: s.kerns.clone(),
             size: s.size,
             em: s.em,
             bold: s.bold,

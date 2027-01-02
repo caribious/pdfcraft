@@ -140,6 +140,42 @@ pub(super) fn mark(
             beside(pair[0], pair[1]);
         }
     }
+    place_moved(chars, lines, forms, first);
+}
+
+/// Gives a glyph without a character that the edit moved or copied the one it was between the same
+/// letters. Where that leaves more than one glyph it could be, it gets none.
+fn place_moved(chars: &mut [StyledChar], lines: &[TextLine], forms: &[Form], first: usize) {
+    let beside = |before: Option<char>, after: Option<char>, of: (Option<char>, Option<char>)| {
+        usize::from(before.is_some() && before == of.0) + usize::from(after.is_some() && after == of.1)
+    };
+    let moved: Vec<usize> = (0..chars.len()).filter(|i| chars.get(*i).is_some_and(|item| item.0 == UNREAD && item.1 < first)).collect();
+    for i in moved {
+        let at = |i: Option<usize>| i.and_then(|i| chars.get(i)).map(|item| item.0);
+        let (before, after) = (at(i.checked_sub(1)), at(i.checked_add(1)));
+        let mut best: Option<(usize, usize, bool)> = None;
+        for (number, form) in forms.iter().enumerate() {
+            let Some(line) = lines.get(form.line).filter(|_| form.typed.is_none()) else { continue };
+            for glyph in line.forms.iter().filter(|glyph| form.code == Some(glyph.code) && form.font == glyph.font && unread(line, glyph.at)) {
+                let of = (
+                    line.text.get(..glyph.at).and_then(|text| text.chars().next_back()),
+                    line.text.get(glyph.at..).and_then(|text| text.chars().nth(1)),
+                );
+                let score = beside(before, after, of);
+                let same = |known: usize| forms.get(known).is_some_and(|known| known.code == form.code && known.font == form.font);
+                best = match best {
+                    Some((most, known, alone)) if most == score => Some((most, known, alone && same(known))),
+                    Some((most, ..)) if most > score => best,
+                    _ => Some((score, number, true)),
+                };
+            }
+        }
+        if let Some((_, number, true)) = best
+            && let (Some(item), Some(form)) = (chars.get_mut(i), forms.get(number))
+        {
+            (item.1, item.2) = (first + number, form.font.clone());
+        }
+    }
 }
 
 /// What the forms of `line` are wider than the characters an edit would write, in text space.

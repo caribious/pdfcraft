@@ -535,6 +535,8 @@ pub(super) struct Shown {
     /// The glyphs that are another form of their character than an edit would write: where in `text`,
     /// and their code.
     pub(super) forms: Vec<(usize, u32)>,
+    /// The letters a `TJ` kerns to the one before, and by how much of the font size.
+    pub(super) kerns: Vec<(usize, f64)>,
     pub(super) baseline: f64,
     pub(super) start_x: f64,
     end_x: f64,
@@ -644,7 +646,7 @@ fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64, spac
     for piece in pieces {
         if let Object::String(s) = piece {
             for (code, len) in metrics.codes(&s.bytes) {
-                let blank = metrics.is_space(code, len) || metrics.text_of(code).is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+                let blank = is_blank(metrics, code, len, metrics.text_of(code).as_deref());
                 if previous && !blank {
                     gaps.push(gap);
                 }
@@ -659,6 +661,14 @@ fn tj_tracking(pieces: &[Object], metrics: &Metrics, size: f64, scale: f64, spac
         return gaps.iter().copied().fold(spacing, f64::min).max(0.0);
     }
     typical_tracking(&mut gaps, size * scale.abs() * 0.5 + spacing)
+}
+
+/// Whether a code shows a space. A subset can have a letter at code 32.
+fn is_blank(m: &Metrics, code: u32, len: usize, text: Option<&str>) -> bool {
+    match text {
+        Some(text) if !text.is_empty() => text.chars().all(char::is_whitespace),
+        _ => m.is_space(code, len),
+    }
 }
 
 /// Reads a gap wide enough to show as a space: adds the space unless the text ends in one, and
@@ -895,6 +905,7 @@ impl MarkedContent {
                     }
                     first.ink_at.clear();
                     first.forms.clear();
+                    first.kerns.clear();
                     first.extra_ops.extend([open, index]);
                     // Only right-to-left ActualText is already in typing order and must stay out of
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
@@ -977,6 +988,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     let mut words: Vec<(f64, f64)> = Vec::new();
     let mut ink_at: Vec<usize> = Vec::new();
     let mut forms: Vec<(usize, u32)> = Vec::new();
+    let mut kerns: Vec<(usize, f64)> = Vec::new();
     let mut in_word = false;
     // Whether the text ends in a space read from a gap rather than from a glyph. The run just
     // before may have ended in one: a justified line can be split over `TJ` and `Tj`.
@@ -996,7 +1008,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                         may_draw_outline |= m.past_allowance || m.codespaces_dropped || m.has_outline(code) != Some(false);
                     }
                     let shown = m.text_of(code);
-                    let blank = m.is_space(code, len) || shown.as_deref().is_some_and(|t| !t.is_empty() && t.chars().all(char::is_whitespace));
+                    let blank = is_blank(&m, code, len, shown.as_deref());
                     // A large gap inside TJ reads as a space, and so does `Tc` alone between two
                     // words of one string: letter-spaced small caps (TeX's `\textsc`, `[(As) 378
                     // (e) 378 (c)…] TJ` under a wide `Tc`) leave nothing else there.
@@ -1010,12 +1022,18 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
                             in_word = false;
                         }
                     }
+                    // What the letters of the whole string are apart is no kerning.
+                    let kern = (adjust - edge_tracking) / (ts.size * ts.scale);
+                    let kerned = in_word && !blank && vertical.is_none() && kern.is_finite() && (0.002..0.2).contains(&kern.abs());
                     after_glyph = true;
                     adjust = 0.0;
                     // A space glyph right after a gap that read as a space is that space:
                     // LibreOffice stretches a justified line on both sides of each space glyph.
                     let after_gap = std::mem::take(&mut gap_space);
                     let at = text.len();
+                    if kerned {
+                        kerns.push((at, kern));
+                    }
                     match shown {
                         Some(shown) => {
                             let t: &str = if after_gap { shown.strip_prefix(' ').unwrap_or(&shown) } else { &shown };
@@ -1170,6 +1188,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         ink,
         ink_at,
         forms,
+        kerns,
         baseline: start.1,
         start_x: start.0,
         end_x: end.0,

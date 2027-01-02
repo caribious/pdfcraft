@@ -79,6 +79,19 @@ pub(crate) fn has_own_gap(line: &TextLine) -> bool {
     Words::of(line).is_some_and(|words| !words.own.is_empty())
 }
 
+/// Whether the page moves the words or letters of `line` from where `m`'s widths put them: justified
+/// text, or kerning. Its own place for each is what the styled layout measures.
+pub(crate) fn set_apart(doc: &super::Document, fonts: &super::Dict, m: &super::Metrics, line: &TextLine) -> bool {
+    let Some(words) = Words::of(line) else { return false };
+    let state = &line.origin.state;
+    let Some(size) = state.font.as_ref().map(|(_, size)| *size) else { return false };
+    let text = line.text.trim();
+    let width = super::source_width(m, text, size, super::source_space(doc, fonts, m), state.char_spacing, state.word_spacing);
+    let (Some(first), Some(last)) = (line.ink.first(), line.ink.last()) else { return false };
+    let moved = (last[2] - first[0]) - (width - state.char_spacing) * state.scale * line.origin.k;
+    words.count > 1 && super::source_encodes(m, text) && moved.is_finite() && moved.abs() > line.shown_size() * 0.05
+}
+
 /// Where the text of a list item starts, right of its number or bullet.
 pub(super) fn hanging_left(block: &TextBlock, lines: &[TextLine]) -> Option<f64> {
     let row = block.rows.first()?;

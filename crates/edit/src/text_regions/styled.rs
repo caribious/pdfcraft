@@ -292,12 +292,12 @@ impl CharacterPreparation<'_> {
                 if row_break(ch) {
                     let crlf = ch == '\r'
                         && start.checked_add(offset).and_then(|at| draft.get(at.saturating_add(1)..)).is_some_and(|rest| rest.starts_with('\n'));
-                    chars.push((if crlf { '\r' } else { '\n' }, index, source.font.clone()));
+                    chars.push((if crlf { '\r' } else { '\n' }, index, source.font.clone(), 0.0));
                     continue;
                 }
                 // Kept as the glyph it is (`other_forms`), not handed to a font.
                 if ch == UNREAD {
-                    chars.push((ch, index, source.font.clone()));
+                    chars.push((ch, index, source.font.clone(), 0.0));
                     continue;
                 }
                 // No font has a glyph for a tab, a form feed or other control white space (a list's
@@ -334,7 +334,7 @@ impl CharacterPreparation<'_> {
                     substituted = Some(source_family(&source.base_font).base_font(source.bold, source.italic).to_owned());
                     name
                 };
-                chars.push((ch, index, name));
+                chars.push((ch, index, name, 0.0));
             }
         }
         drop(resolver);
@@ -477,7 +477,9 @@ struct StyledLines<'a> {
     synthesized: std::collections::BTreeMap<String, String>,
 }
 
-pub(super) type StyledChar = (char, usize, String);
+/// A character, the line it is styled as, its font resource, and the kerning to the next one (a part
+/// of the font size).
+pub(super) type StyledChar = (char, usize, String, f64);
 
 /// End of a contiguous run sharing both its style and font resource.
 fn styled_run_end(items: &[StyledChar], start: usize) -> usize {
@@ -672,8 +674,7 @@ impl ShapedRunDrawing<'_> {
 }
 
 /// Why a letter the PDF doesn't name can't be written anywhere but where it is.
-pub(crate) const UNREAD_TYPED: &str =
-    "\u{FFFD} stands for a letter this PDF doesn't name. It can stay where it is or be replaced by typing the letter, but not be copied or moved";
+pub(crate) const UNREAD_TYPED: &str = "\u{FFFD} stands for a letter this PDF doesn't name. Type the letter it should be";
 
 fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(), EditError> {
     for (row, _) in rows.iter().zip(kept).filter(|(_, retained)| !**retained) {
@@ -694,12 +695,12 @@ fn validate_contextual_rows(rows: &[Vec<StyledChar>], kept: &[bool]) -> Result<(
 fn line_nominal_width(
     index: usize,
     source: &TextLine,
-    chars: &[(char, usize, String)],
+    chars: &[StyledChar],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     space_of: &impl Fn(&str, &Metrics) -> f64,
 ) -> Option<f64> {
     let size = source.origin.state.font.as_ref().map_or(1.0, |(_, size)| *size);
-    let wider = super::other_forms::wider(source, metrics, size, source.origin.state.char_spacing);
+    let wider = super::other_forms::wider(source, metrics, size, source.origin.state.char_spacing) + super::kerning::width(source, size);
     if !super::other_forms::has_unread(source) {
         return Some(usual_nominal_width(index, source, chars, metrics, space_of)? + wider);
     }
@@ -713,7 +714,7 @@ fn line_nominal_width(
 fn usual_nominal_width(
     index: usize,
     source: &TextLine,
-    chars: &[(char, usize, String)],
+    chars: &[StyledChar],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     space_of: &impl Fn(&str, &Metrics) -> f64,
 ) -> Option<f64> {
@@ -794,7 +795,7 @@ fn usual_nominal_width(
 /// whose measured width is not positive, or one with a run in a font that has no metrics.
 fn calibration_factors(
     lines: &[TextLine],
-    chars: &[(char, usize, String)],
+    chars: &[StyledChar],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     style: &BlockStyle,
     overrides: &HashMap<usize, &RangeStyle>,
@@ -2091,7 +2092,7 @@ fn segment_underline_runs(
 /// A space of `apart` lines has room of its own and stays a segment, and a glyph of `forms` lines
 /// takes none.
 fn assign_subset_space_fonts(
-    row: &mut [(char, usize, String)],
+    row: &mut [StyledChar],
     metrics: &std::collections::BTreeMap<String, Metrics>,
     apart: &std::ops::Range<usize>,
     forms: &std::ops::Range<usize>,
@@ -2651,6 +2652,9 @@ pub(crate) fn rewrite_styled_block(
     if chars.iter().any(|item| item.0 == UNREAD && !form_lines.contains(&item.1)) {
         return Err(EditError::Invalid(UNREAD_TYPED.into()));
     }
+    super::kerning::mark(&mut chars, &source_of, lines, |index| {
+        style.resource.is_some() || style.family.is_some() || style.bold.is_some() || changed_faces.contains(&index)
+    });
     let form_of = |index: usize| index.checked_sub(form_lines.start).and_then(|number| forms.get(number)).and_then(|form| form.code);
     let substituted = prepared.substituted;
     let phrase_size = block.phrase_size();
@@ -2715,8 +2719,8 @@ pub(crate) fn rewrite_styled_block(
         let space = source_width(m, " ", size_of(line, index), space_of(&item.2, m), state.char_spacing, state.word_spacing) * across;
         room.insert(index, gap.room - space * factor - state.char_spacing * across);
     }
-    let room_of = |item: &(char, usize, String)| if item.0 == ' ' { room.get(&item.1).copied().unwrap_or(0.0) } else { 0.0 };
-    let advance = |item: &(char, usize, String)| -> f64 {
+    let room_of = |item: &StyledChar| if item.0 == ' ' { room.get(&item.1).copied().unwrap_or(0.0) } else { 0.0 };
+    let advance = |item: &StyledChar| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
         let (size, spacing) = (
@@ -2731,13 +2735,13 @@ pub(crate) fn rewrite_styled_block(
             Some(code) => m.width(code) * size + spacing,
             None => source_width(m, &item.0.to_string(), size, space_of(&item.2, m), spacing, source.origin.state.word_spacing),
         };
-        width
+        (width + item.3 * size)
             * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
             * calibration.get(&item.1).copied().unwrap_or(1.0)
             + room_of(item)
     };
-    let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
+    let measure = |items: &[StyledChar]| -> Result<f64, EditError> {
         let mut width = 0.0;
         let mut at = 0;
         while let Some(item) = items.get(at) {
@@ -2915,8 +2919,10 @@ pub(crate) fn rewrite_styled_block(
                 room.get(&item.1).map_or(0.0, |room| room / (state.scale * across(source))).max(-state.font.as_ref().map_or(0.0, |(_, size)| *size));
             // Word spacing of its own would part the number from the text after it.
             let gap = gap_lines.contains(&item.1);
-            let apart = gap || m.encode(" ").is_some_and(|b| !m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len)));
-            if !gap && wider.is_finite() && !shaped_runs.contains_key(&(row_index, pos)) {
+            // Nor may it widen a letter a subset has at that code.
+            let letter = m.text_of(32).is_some_and(|text| text.chars().any(|ch| !ch.is_whitespace()));
+            let apart = gap || letter || m.encode(" ").is_some_and(|b| !m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len)));
+            if !gap && !letter && wider.is_finite() && !shaped_runs.contains_key(&(row_index, pos)) {
                 state.word_spacing += wider;
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
@@ -2958,12 +2964,22 @@ pub(crate) fn rewrite_styled_block(
                     let shown = m.bytes_of(code).repeat(segment.len());
                     block_ops.push(Op::new("Tj", vec![Object::String(PdfString::literal(shown))]));
                 }
+                let kerned = segment.iter().any(|letter| letter.3 != 0.0);
+                let mut shown = Vec::new();
+                let mut letters = segment;
                 for piece in pieces.into_iter().filter(|_| form_of(item.1).is_none()) {
-                    block_ops.extend(source_show(m, piece, size, space, state.char_spacing, state.word_spacing)?);
+                    for (part, kern) in super::kerning::parts(piece, letters) {
+                        shown.extend(source_show(m, part, size, space, state.char_spacing, state.word_spacing)?);
+                        if kern != 0.0 {
+                            shown.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * kern)])]));
+                        }
+                    }
+                    letters = letters.get(piece.chars().count()..).unwrap_or_default();
                     if apart && piece.ends_with(' ') {
-                        block_ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * wider / size)])]));
+                        shown.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * wider / size)])]));
                     }
                 }
+                block_ops.extend(if kerned { super::kerning::joined(shown) } else { shown });
                 block_ops.push(Op::new("ET", vec![]));
             }
             // A space reassigned onto a neighbour keeps that neighbour's grouping key, and its
@@ -3060,7 +3076,7 @@ mod tests {
 
     #[test]
     fn styled_runs_stop_at_style_or_font_changes() {
-        let items = vec![('a', 0, "F1".into()), (' ', 0, "F1".into()), ('b', 1, "F1".into()), ('c', 1, "F2".into())];
+        let items = vec![('a', 0, "F1".into(), 0.0), (' ', 0, "F1".into(), 0.0), ('b', 1, "F1".into(), 0.0), ('c', 1, "F2".into(), 0.0)];
         assert_eq!(styled_run_end(&items, 0), 2);
         assert_eq!(styled_run_end(&items, 1), 2);
         assert_eq!(styled_run_end(&items, 2), 3);

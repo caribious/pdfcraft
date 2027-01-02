@@ -516,8 +516,18 @@ fn choose_rewrite_path(
         // Nor does it keep a gap wider than a space.
         || members.iter().any(|line| super::regions::has_own_gap(line) || super::regions::has_other_form(line))
         || members.iter().any(|line| (line.origin.state.scale - first.origin.state.scale).abs() > 1e-6);
-    let source_requires_styled_path =
-        has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
+    // Nor does it know that the page moves the words of a justified row apart, or kerns its letters.
+    let set_apart = style.align != Some(crate::added::Align::Justify)
+        && fonts
+            .get(first.font.as_bytes())
+            .and_then(|font| doc.resolve(font).as_dict().cloned())
+            .map(|font| Metrics::from_dict(doc, &font))
+            .is_some_and(|m| members.iter().any(|line| line.font == first.font && super::regions::set_apart(doc, fonts, &m, line)));
+    let source_requires_styled_path = set_apart
+        || has_special_text
+        || registered_face
+        || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft))
+        || has_multiple_runs;
     let unread = upright && members.iter().any(|line| super::regions::has_unread(line));
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
     Ok(RewriteDispatch {
@@ -772,6 +782,16 @@ struct ParaGeometry {
 }
 
 impl ParaGeometry {
+    /// How far a centred row of its own can grow to each side before it reaches a margin. Kept to its
+    /// own width, a letter more in it would drop its last word to a new row.
+    fn grown_left(&self, requested: Option<f64>) -> f64 {
+        let [left, _, right, _] = self.rect;
+        if requested.is_some() || !(self.centred && self.single_line && self.upright) {
+            return 0.0;
+        }
+        (left + self.dx - self.limits[0]).min(self.limits[1] - right - self.dx).max(0.0)
+    }
+
     /// A paragraph keeps its width (or takes the one asked for); a single line grows to the right
     /// (to the left when right-to-left), up to the page's margin.
     fn width(&self, requested: Option<f64>) -> Result<f64, EditError> {
@@ -785,10 +805,10 @@ impl ParaGeometry {
             // Turned text: the page's margins are along another axis. A single line grows (below).
             None if !self.upright => (self.frame[2] - self.frame[0]).max(self.size * self.k),
             None if self.anchored_right => own.max(right + self.dx - self.limits[0]),
-            // A centred line is not stretched to the margin: its own box is the frame it is centred in.
+            // A centred line is not stretched to one margin: it grows to both sides of its centre.
             None if self.single_line && !self.centred => own.max(self.limits[1] - (left + self.dx)),
             None if !self.centred => own.max(self.rows_room.unwrap_or(own) - self.dx.max(0.0)),
-            None => own,
+            None => own + 2.0 * self.grown_left(None),
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
     }
@@ -1579,6 +1599,7 @@ fn lay_out_block(
         centred,
     };
     let width = geometry.width(style.width)?;
+    let dx = dx - geometry.grown_left(style.width);
     let align =
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).

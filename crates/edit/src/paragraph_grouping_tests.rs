@@ -1259,8 +1259,13 @@ fn a_glyph_without_a_character_stays_on_the_page() {
         assert_eq!(String::from_utf8_lossy(&shown_codes(&doc)), String::from_utf8_lossy(codes));
         assert_eq!(text::text_blocks(&doc, 0).unwrap().remove(0).editor_text, to);
     }
-    // One more of them than the page has can't be written.
-    let error = text::replace_block(&mut page(), 0, 0, &format!("{text}\u{FFFD}")).unwrap_err().to_string();
+    // Words moved or copied take it along.
+    let mut doc = page();
+    text::replace_block(&mut doc, 0, 0, "sec\u{FFFD}on of the old Inspec\u{FFFD}on and sec\u{FFFD}on").unwrap();
+    assert_eq!(shown_codes(&doc), b"sec\xC0on of the old Inspec\xC0on and sec\xC0on");
+    // A page without one can't show it.
+    let error = text::replace_block(&mut page_with_wide_digits("BT /F1 10 Tf 72 700 Td (A word) Tj ET"), 0, 0, "A \u{FFFD} word");
+    let error = error.unwrap_err().to_string();
     assert!(error.contains("doesn't name"), "{error}");
 }
 
@@ -1276,4 +1281,110 @@ fn an_arrow_in_the_symbol_font_stays_in_the_text() {
     text::replace_block(&mut doc, 0, 0, "From home → to there").unwrap();
     assert_eq!(text::text_blocks(&doc, 0).unwrap().remove(0).editor_text, "From home → to there");
     assert!(shown_codes(&doc).contains(&0xAE));
+}
+
+/// A row justified by moving each space wider keeps its width when a word in it changes.
+#[test]
+fn a_justified_row_of_one_font_keeps_the_room_between_its_words() {
+    let content = "BT /F1 10 Tf 72 700 Td [(The)-350( cover)-350( does)-350( not)-350( reach)-350( the)-350( sea )] TJ ET";
+    let mut doc = page(content, "Helvetica");
+    let right = |doc: &Document| text::text_lines(doc, 0).unwrap()[0].ink.last().unwrap()[2];
+    let before = right(&doc);
+    text::replace_block(&mut doc, 0, 0, "The cover deos not reach the sea ").unwrap();
+    assert!((right(&doc) - before).abs() < 0.5, "{before} {}", right(&doc));
+}
+
+/// Each pair of letters keeps the kerning the page gives it: the words an edit leaves alone stay
+/// where they are, also those before the changed one.
+#[test]
+fn letters_keep_their_own_kerning_in_an_edit() {
+    let content = "BT /F1 36 Tf 72 700 Td [(T)120(o)15(w)40(ar)10(ds A)90(V)90(A)70(T)110(A old house)] TJ ET";
+    let mut doc = page(content, "Helvetica");
+    let words = |doc: &Document| -> Vec<[f64; 4]> { text::text_lines(doc, 0).unwrap()[0].ink.clone() };
+    let before = words(&doc);
+    text::replace_block(&mut doc, 0, 0, "Towards AVATA odl house").unwrap();
+    let after = words(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "Towards AVATA odl house");
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a[0] - b[0]).abs() < 0.3 && (a[2] - b[2]).abs() < 0.3, "{before:?}\n{after:?}");
+    }
+}
+
+/// A scan's text layer places each word by itself, with letter spacing of its own. The spacing of
+/// the first word is not that of the line.
+#[test]
+fn words_placed_one_by_one_stay_where_they_are() {
+    let content = "BT /F1 1 Tf 0.05 Tc 9 0 0 9 72 700 Tm (parcel ) Tj 0 Tc 9 0 0 9 101.81 700 Tm (42: ) Tj -0.035 Tc 8.8 0 0 9 116.92 700 Tm (green ) Tj 0.014 Tc 9 0 0 9 140.44 700 Tm (tree ) Tj -0.02 Tc 9 0 0 9 159.05 700 Tm (farm ) Tj ET";
+    let mut doc = page(content, "Helvetica");
+    let words = |doc: &Document| -> Vec<[f64; 4]> { text::text_lines(doc, 0).unwrap()[0].ink.clone() };
+    let before = words(&doc);
+    text::replace_block(&mut doc, 0, 0, "parcel 42: green teer farm ").unwrap();
+    let after = words(&doc);
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a[0] - b[0]).abs() < 1.5, "{before:?}\n{after:?}\n{}", String::from_utf8_lossy(&page_content_bytes(&doc, 0)));
+    }
+}
+
+/// A centred heading has the room on both sides of it to grow in.
+#[test]
+fn a_centred_heading_stays_on_its_row_when_a_word_grows() {
+    let mut doc = page("BT /F1 10 Tf 258 700 Td (Agreed and signed) Tj ET", "Helvetica");
+    let middle = |doc: &Document| text::text_lines(doc, 0).unwrap().iter().map(|line| (line.rect[0] + line.rect[2]) / 2.0).collect::<Vec<_>>();
+    let before = middle(&doc);
+    text::replace_block(&mut doc, 0, 0, "Agreed upon and signed").unwrap();
+    let after = middle(&doc);
+    assert!(after.len() == 1 && (before[0] - after[0]).abs() < 0.5, "{before:?} {after:?}");
+}
+
+/// A browser shows each letter by itself and moves the next one: its kerning is in the moves.
+#[test]
+fn letters_shown_one_by_one_keep_their_kerning() {
+    // Helvetica's widths at 36 points, but for the kerned pairs of AVATA.
+    let moves = [
+        ("A", 21.3),
+        ("V", 21.3),
+        ("A", 21.3),
+        ("T", 19.3),
+        ("A", 24.0),
+        (" ", 10.0),
+        ("o", 20.0),
+        ("l", 8.0),
+        ("d", 20.0),
+        (" ", 10.0),
+        ("s", 18.0),
+        ("e", 20.0),
+        ("a", 20.0),
+    ];
+    let shown: String = moves.iter().map(|(letter, width)| format!("({letter}) Tj {width} 0 Td ")).collect();
+    let mut doc = page(&format!("BT /F1 36 Tf 72 700 Td {shown} ET"), "Helvetica");
+    let edges = |doc: &Document| text::text_lines(doc, 0).unwrap()[0].ink.iter().fold([f64::MAX, f64::MIN], |b, r| [b[0].min(r[0]), b[1].max(r[2])]);
+    let before = edges(&doc);
+    text::replace_block(&mut doc, 0, 0, "AVATA odl sea").unwrap();
+    let after = edges(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "AVATA odl sea");
+    assert!((before[0] - after[0]).abs() < 0.3 && (before[1] - after[1]).abs() < 0.3, "{before:?} {after:?}");
+    assert!(String::from_utf8_lossy(&page_content_bytes(&doc, 0)).contains("100 Tz"), "its letters keep their width");
+}
+
+/// A subset can have a letter at code 32, where a space usually is. It is ink like any other.
+#[test]
+fn a_letter_at_the_code_of_a_space_is_part_of_its_word() {
+    let mut doc = page("BT /F1 10 Tf 72 700 Td [(ne er)-500(say)-500(ne er)] TJ ET", "ABCDEF+Helvetica");
+    doc.update_dict(pdfcraft_cos::ObjRef::new(5, 0), |font| {
+        let differences = Object::Array(vec![Object::Int(32), Object::name("v")]);
+        let mut encoding = pdfcraft_cos::Dict::new();
+        encoding.set(b"Differences".to_vec(), differences);
+        font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+    })
+    .unwrap();
+    let line = text::text_lines(&doc, 0).unwrap().remove(0);
+    assert_eq!((line.text.as_str(), line.ink.len()), ("never say never", 3), "{:?}", line.ink);
+    // Nor does the room between the words widen it.
+    text::replace_block(&mut doc, 0, 0, "never yas never").unwrap();
+    let after = text::text_lines(&doc, 0).unwrap().remove(0);
+    assert_eq!(after.text, "never yas never");
+    for (a, b) in line.ink.iter().zip(&after.ink) {
+        assert!((a[0] - b[0]).abs() < 0.3 && (a[2] - b[2]).abs() < 0.3, "{:?} {:?}", line.ink, after.ink);
+    }
 }

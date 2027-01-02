@@ -17137,7 +17137,8 @@ fn a_run_of_spaces_in_a_subset_without_a_space_glyph_keeps_its_width() {
     assert_eq!(text::replace_block(&mut doc, 0, 0, "ab  ba   ab").unwrap().substituted, None);
     let reopened = reopen(&doc);
     let content = String::from_utf8_lossy(&page_content_bytes(&reopened, 0)).into_owned();
-    assert_eq!(content.matches("[-330] TJ").count(), 5, "{content}");
+    // As wide as the space the page has, 278 of Helvetica.
+    assert_eq!(content.matches("[-278] TJ").count(), 5, "{content}");
     assert_eq!(text::text_lines(&reopened, 0).unwrap()[0].text, "ab  ba   ab");
 }
 
