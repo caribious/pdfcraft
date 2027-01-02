@@ -26,6 +26,8 @@ mod regions;
 #[path = "text_session.rs"]
 mod session;
 pub use fallback::strip_subset_tag;
+#[cfg(test)]
+pub(crate) use regions::is_centred_block;
 use regions::{
     alignment_frame, existing_gap, group_blocks, is_centred, page_bitmap_faces, rewrite_changed_words, rewrite_styled_block, row_sources,
     source_row_step,

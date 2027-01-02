@@ -259,7 +259,7 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     let paper = median(&rgb, |i| !inside(i, w, word)).or_else(|| median(&rgb, |_| true))?;
     let away: Vec<[f32; 3]> = rgb.iter().map(|c| [paper[0] - c[0], paper[1] - c[1], paper[2] - c[2]]).collect();
     let depth: Vec<f32> = away.iter().map(|v| v.iter().fold(0.0f32, |m, d| m.max(d.abs()))).collect();
-    let px = Pixels { w, h, rgb, away, depth };
+    let mut px = Pixels { w, h, rgb, away, depth };
     let tall = word[3] - word[1];
 
     let (main, second) = inks(&px, word)?;
@@ -325,30 +325,49 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
 
     let stays = |i: usize| flag(&ink, i) && !flag(&taken, i);
     // The soft edge of the ink goes along, and the cover reaches a little further still.
-    let edge = (tall / 40).clamp(2, 4);
+    // Over another ink it stays close to the stroke, to leave as much of that as there is.
+    let akin = second.filter(|second| dot(main.way, second.way) > 0.906 && main.dark > second.dark);
+    let edge = if akin.is_some() { 1 } else { (tall / 40).clamp(2, 4) };
     let soft: Vec<bool> =
         grown(&taken, w, h, edge).into_iter().enumerate().map(|(i, on)| on && !stays(i) && (flag(&taken, i) || !flag(&other, i))).collect();
     // Another ink is tinged by the strokes that cross it: it closes over them from a little further.
     let tinged = grown(&taken, w, h, 2);
     // So is the grain a picture's compression leaves round dark ink: it goes as well, where no other ink is.
-    let grain = grown(&taken, w, h, edge + 5);
+    let grain = grown(&taken, w, h, edge + 8);
     let beside = grown(&(0..ink.len()).map(stays).collect::<Vec<_>>(), w, h, 3);
     let under: Vec<bool> =
         grown(&taken, w, h, edge + 1).into_iter().enumerate().map(|(i, on)| on && (!stays(i) || (flag(&other, i) && flag(&tinged, i)))).collect();
     let hole: Vec<bool> = under.iter().enumerate().map(|(i, on)| *on || (flag(&grain, i) && !stays(i) && !flag(&beside, i))).collect();
 
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    // Of another ink in much the same colour, what lies by a stroke is only tinged by it: that is as dark
+    // as it was, and gets its own colour back.
+    let mut retinted = vec![false; ink.len()];
+    if let Some(second) = akin {
+        let [r, g, b] = second.way;
+        let grey = (0.299 * r + 0.587 * g + 0.114 * b).max(0.1);
+        for (i, on) in grown(&taken, w, h, edge + 5).into_iter().enumerate() {
+            if !on || flag(&hole, i) {
+                continue;
+            }
+            let much = Some(px.grey(i).min(second.dark * 1.2)).filter(|v| *v > GRAIN).unwrap_or(0.0) / grey;
+            let away = second.way.map(|v| v * much);
+            let rgb = [paper[0] - away[0], paper[1] - away[1], paper[2] - away[2]];
+            let depth = away.iter().fold(0.0f32, |m, d| m.max(d.abs()));
+            if let (Some(c), Some(a), Some(d), Some(t)) = (px.rgb.get_mut(i), px.away.get_mut(i), px.depth.get_mut(i), retinted.get_mut(i)) {
+                (*c, *a, *d, *t) = (rgb, away, depth, true);
+            }
+        }
+    }
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for (i, _) in hole.iter().enumerate().filter(|(_, on)| **on) {
+    for i in (0..hole.len()).filter(|i| flag(&hole, *i) || flag(&retinted, *i)) {
         (x0, y0, x1, y1) = (x0.min(i % w), y0.min(i / w), x1.max(i % w + 1), y1.max(i / w + 1));
     }
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let closed = close(
-        &px,
-        &hole,
-        &under,
-        second.map(|second| (tall / 16 + 3, if main.dark > second.dark { (main.dark + second.dark) / 2.0 } else { f32::MAX })),
-        paper,
-    );
+    let mut closed =
+        close(&px, &hole, &under, second.map(|second| if main.dark > second.dark { (main.dark + second.dark) / 2.0 } else { f32::MAX }), paper);
+    for (i, c) in closed.iter_mut().enumerate().filter(|(i, _)| flag(&retinted, *i)) {
+        *c = px.rgb.get(i).copied();
+    }
     // What is clear has a colour all the same: a viewer that smooths the picture mixes it in.
     let core = median(&px.rgb, |i| flag(&taken, i)).unwrap_or(paper).map(byte);
     let blank = paper.map(byte);
@@ -373,10 +392,46 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     Some(Lifted { area: [x0, y0, x1, y1], ink: ink_out, cover })
 }
 
+/// What the ink under a stroke does at pixel `i` of the `hole` the stroke left: looking both ways along
+/// lines through it, the sides that are ink and those that are paper each have a say, a near one more
+/// and two alike on one line most, so the edge of a letter goes on where the stroke crossed it.
+fn carried_on(px: &Pixels, hole: &[bool], i: usize, darkest: f32) -> Option<[f32; 3]> {
+    const WAYS: usize = 16;
+    let (x, y) = ((i % px.w) as f32, (i / px.w) as f32);
+    let reach = px.w.max(px.h);
+    let seen = |dx: f32, dy: f32| {
+        (1..reach).find_map(|step| {
+            let (nx, ny) = (x + dx * step as f32, y + dy * step as f32);
+            if nx < 0.0 || ny < 0.0 || nx.round() >= px.w as f32 || ny.round() >= px.h as f32 {
+                return Some(None);
+            }
+            let n = ny.round() as usize * px.w + nx.round() as usize;
+            (!flag(hole, n) && px.grey(n) < darkest).then_some(Some((n, step as f32)))
+        })?
+    };
+    // For paper and for ink: how much speaks for it, and the colour it has round here.
+    let mut says = [(0.0f32, [0.0f32; 3], 0.0f32); 2];
+    for way in 0..WAYS {
+        let (dy, dx) = (std::f32::consts::PI * way as f32 / WAYS as f32).sin_cos();
+        let sides = [seen(dx, dy), seen(-dx, -dy)];
+        let inked = sides.map(|s| s.map(|(n, _)| px.at(n).1 > INK));
+        let alike = inked[0].is_some() && inked[0] == inked[1];
+        let across: f32 = sides.iter().flatten().map(|(_, d)| d).sum();
+        for (n, d) in sides.into_iter().flatten() {
+            let weight = if alike { 1.0 / (across * across) } else { 0.25 / (d * d + across * d) };
+            let c = px.rgb.get(n).copied()?;
+            let say = says.get_mut(usize::from(px.at(n).1 > INK))?;
+            *say = (say.0 + weight, [say.1[0] + c[0] / d, say.1[1] + c[1] / d, say.1[2] + c[2] / d], say.2 + 1.0 / d);
+        }
+    }
+    let (_, sum, weight) = says.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (weight > 0.0).then(|| sum.map(|v| v / weight))
+}
+
 /// What shows in `hole` once the ink is gone: the paper as it is round there, or, between two sides of
-/// other ink (a rule), that ink. Where another ink lies under the word, what shows within `near`
-/// pixels of what is `under` it (no darker than given with it) is mixed: a stamp is seldom even.
-fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<(usize, f32)>, paper: [f32; 3]) -> Vec<Option<[f32; 3]>> {
+/// other ink (a rule), that ink. Where another ink lies under the word, whose pixels are no darker than
+/// `near`, each pixel is what the other ink does there ([`carried_on`]).
+fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [f32; 3]) -> Vec<Option<[f32; 3]>> {
     let (w, h) = (px.w, px.h);
     // For each pixel, the nearest one that stays: before and after it, along the row and the column.
     let mut sides: [Vec<Option<usize>>; 4] = std::array::from_fn(|_| vec![None; hole.len()]);
@@ -407,20 +462,8 @@ fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<(usize, f32)>,
                 return Some(paper);
             }
             let side: [Option<usize>; 4] = std::array::from_fn(|n| sides.get(n).and_then(|s| s.get(i).copied().flatten()));
-            if let Some((by, darkest)) = near {
-                let (x, y) = (i % w, i / w);
-                let (mut sum, mut known, mut inked) = ([0.0f32; 3], 0usize, 0usize);
-                for n in (y.saturating_sub(by)..=(y + by).min(h - 1))
-                    .flat_map(|ny| (x.saturating_sub(by)..=(x + by).min(w - 1)).map(move |nx| ny * w + nx))
-                {
-                    if !flag(hole, n) && px.grey(n) < darkest {
-                        let c = px.rgb.get(n).copied().unwrap_or(paper);
-                        sum = [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]];
-                        known += 1;
-                        inked += usize::from(px.at(n).1 > INK);
-                    }
-                }
-                return Some(if inked * 5 > known * 2 { sum.map(|v| v / known as f32) } else { paper });
+            if let Some(darkest) = near {
+                return Some(carried_on(px, hole, i, darkest).unwrap_or(paper));
             }
             let mix = |from: &[usize], plain: bool| {
                 let (mut sum, mut weight) = ([0.0f32; 3], 0.0f32);
@@ -530,5 +573,24 @@ mod tests {
         assert!(lift(&rgba, W, H, [50, 50, 100, 80]).is_none());
         assert!(lift(&rgba, W, H, [50, 50, 50, 80]).is_none());
         assert!(lift(&rgba[4..], W, H, [50, 50, 100, 80]).is_none());
+    }
+
+    /// The letters of a stamp keep the white between them where a stroke ran across: it was filled as well.
+    #[test]
+    fn a_stroke_across_a_stamps_letters_leaves_the_white_between_them() {
+        let mut page = sheet();
+        let letters = (0..8).map(|n| 20 + n * 32);
+        letters.clone().for_each(|x| fill(&mut page, [x, 90, x + 14, 140], STAMP));
+        let clean = page.clone();
+        // A pen across the letters and high above them, its edges tinged.
+        fill(&mut page, [70, 103, 210, 111], [190, 180, 225]);
+        fill(&mut page, [70, 104, 210, 110], PEN);
+        fill(&mut page, [136, 50, 142, 110], PEN);
+        let (left, _) = lifted(&page, [68, 48, 212, 114]);
+        let off = (98..116)
+            .flat_map(|y| (72..208).map(move |x| y * W + x))
+            .filter(|i| left[*i].iter().zip(clean[*i]).any(|(a, b)| a.abs_diff(b) > 40))
+            .count();
+        assert!(off < 18 * 136 / 12, "{off} pixels are not as they were");
     }
 }

@@ -27,7 +27,8 @@ const NAME_AT = [180, 116]; // inside "NORTHWIND TRADING COMPANY B.V."
 const HOLDER = [20.9, 110.5, 52.1, 122]; // the word "Holder" (above the rule at 108.5)
 const MOVE_DOWN = 50; // points
 const CITY = [119, 86, 202, 99]; // the word "SPRINGFIELD", which no step types in
-const CITY_BY = [25, -40]; // points
+const CITY_BY = [25, -40]; // points: a part of it by its middle, the rest by its side
+const CITY_SIDE = [15, -12];
 
 async function main() {
   const { s, js, api, input, state, until, shot, step, ready, open, download, finish, base, logs } = await start(FIXTURE);
@@ -156,9 +157,15 @@ async function main() {
   // 5b. A word nobody typed in moves as the scan shows it, not as typed text.
   await step("move a scanned word", async () => {
     const a = await at([(CITY[0] + CITY[2]) / 2, (CITY[1] + CITY[3]) / 2]);
-    const b = await at([(CITY[0] + CITY[2]) / 2 + CITY_BY[0], (CITY[1] + CITY[3]) / 2 + CITY_BY[1]]);
+    const by = CITY_BY.map((v, n) => v - CITY_SIDE[n]);
+    const b = await at([(CITY[0] + CITY[2]) / 2 + by[0], (CITY[1] + CITY[3]) / 2 + by[1]]);
     await input("ui.move", a); await sleep(400);
     await input("ui.drag", { from: a, to: b, steps: 20 }); await sleep(1500);
+    // Its sides set no width, which typed it anew: they move it too.
+    const side = [CITY[2] - 1.5 + by[0], (CITY[1] + CITY[3]) / 2 + by[1]];
+    const c = await at(side), d = await at([side[0] + CITY_SIDE[0], side[1] + CITY_SIDE[1]]);
+    await input("ui.move", c); await sleep(400);
+    await input("ui.drag", { from: c, to: d, steps: 20 }); await sleep(1500);
     check("the drag opens no field here either", !(await openField()));
   });
   await shot("after-edits");

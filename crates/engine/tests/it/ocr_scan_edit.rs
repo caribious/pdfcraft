@@ -494,3 +494,57 @@ fn deleted_scanned_words_leave_no_ink() {
         assert_eq!(dark(&page, b.rect), 0, "{}", b.text);
     }
 }
+
+/// Cut or copied and pasted, here or in another document, and shifted by its text box: a scanned word
+/// is the same picture each time. Pasted, it was gone from sight; shifted, it was typed anew.
+#[test]
+fn a_pasted_or_shifted_scanned_word_keeps_its_own_ink() {
+    let scan = || std::sync::Arc::new(foreign_scan("Times-Roman", "Times-Bold", &["Mill", "meadow"]));
+    let mut s = Session::new();
+    let id = s.open("scan.pdf", None, scan(), None).unwrap();
+    let other = s.open("other.pdf", None, scan(), None).unwrap();
+    let page = |s: &Session, id| {
+        let out = PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+            page: 0,
+            scale: SCALE as f32,
+            ..Default::default()
+        });
+        (out.width, out.height, out.rgba.to_vec())
+    };
+    let words = |s: &Session, id| -> Vec<(usize, [f64; 4])> {
+        let blocks = s.get(id).unwrap().text_blocks(0);
+        blocks.iter().enumerate().filter(|(_, b)| b.text.contains("meadow")).map(|(i, b)| (i, b.rect)).collect()
+    };
+    let before = page(&s, id);
+    let (block, was) = words(&s, id)[0];
+    let target = pdfcraft_edit::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Text, index: block };
+    let clip = s.get(id).unwrap().copy_objects(0, &[target]).unwrap();
+    s.apply(id, Edit::delete_objects(0, vec![target]).unwrap()).unwrap();
+    assert_eq!(dark(&page(&s, id), was), 0, "cut, none is left");
+
+    let clip = std::sync::Arc::new(clip);
+    let step = 25.0 / SCALE;
+    let down = [step * 2.0, -step * 5.0];
+    for doc in [id, other] {
+        s.apply(doc, Edit::PasteObjects { page: 0, clip: clip.clone(), offset: down }).unwrap();
+        assert_eq!(unlike(&before, &page(&s, doc), was, down), 0, "pasted, the same ink");
+        assert_eq!(s.get(doc).unwrap().page_images(0).len(), 1, "the page has one picture to select: its scan");
+    }
+    assert_eq!(unlike(&before, &page(&s, other), was, [0.0, 0.0]), 0, "a paste leaves the page it lands on as it is");
+
+    // The pasted word goes on as any other.
+    let moved = words(&s, id)[0];
+    s.apply(
+        id,
+        Edit::EditTextBlock {
+            page: 0,
+            block: moved.0,
+            text: s.get(id).unwrap().text_blocks(0)[moved.0].text.clone(),
+            style: pdfcraft_edit::BlockStyle { offset: Some([step * 10.0, 0.0]), ..Default::default() },
+        },
+    )
+    .unwrap();
+    let after = page(&s, id);
+    assert_eq!(unlike(&before, &after, was, [down[0] + step * 10.0, down[1]]), 0, "shifted, still the same ink");
+    assert_eq!(dark(&after, [was[0] + down[0], was[1] + down[1], was[2] + down[0], was[3] + down[1]]), 0, "and none where it was");
+}

@@ -25,6 +25,8 @@ const STEP: f64 = pdfcraft_edit::added::PASTE_STEP;
 #[derive(Clone)]
 pub struct ObjectClip {
     copied: pdfcraft_edit::CopiedObjects,
+    /// The scanned ink of the words among them: their own text is invisible.
+    ink: Vec<crate::edit::ScanWord>,
     /// The document as it was when copied: what the copy's resources refer to.
     source: pdfcraft_cos::Document,
     doc: DocId,
@@ -34,6 +36,7 @@ pub struct ObjectClip {
 impl PartialEq for ObjectClip {
     fn eq(&self, other: &Self) -> bool {
         self.copied == other.copied
+            && self.ink == other.ink
             && self.doc == other.doc
             && self.page == other.page
             && self.source.source_identity() == other.source.source_identity()
@@ -75,7 +78,18 @@ impl Document {
         self.check_copying()?;
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly("the document can't be read".into()))?;
         let copied = pdfcraft_edit::copy_objects(&editor.cos, page, targets)?;
-        Ok(ObjectClip { copied, source: editor.cos.clone(), doc: self.id, page })
+        let ink = self.info.pages.get(page).map_or_else(Vec::new, |info| {
+            let blocks = self.text_blocks(page);
+            let words = targets.iter().filter(|t| t.kind == crate::ObjectKind::Text).filter_map(|t| blocks.get(t.index).filter(|b| b.invisible));
+            words
+                .filter_map(|b| {
+                    let lift = || crate::scan_colours::lift(&editor.cos, info, page, b);
+                    let lifted = crate::doc_state::guard_logged("lifting the scanned ink", lift).flatten()??;
+                    Some(crate::edit::ScanWord { rect: b.rect, lifted: Some(lifted) })
+                })
+                .collect()
+        });
+        Ok(ObjectClip { copied, ink, source: editor.cos.clone(), doc: self.id, page })
     }
 
     /// Where Paste puts `clip` on `page`: the user-space offset that moves it `steps` × 18 pt down
@@ -202,6 +216,12 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &Object
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("the copied objects' resources could not be copied".into())));
     };
     let copied = pdfcraft_edit::CopiedObjects { resources, ..clip.copied.clone() };
+    for word in &clip.ink {
+        let Some(lifted) = &word.lifted else { continue };
+        let (ink, _) = crate::pictures::embed_image(doc, "scan.png", &lifted.ink)?;
+        let lifted = pdfcraft_edit::LiftedInk { word: word.rect, ink, cover: None, place: lifted.place };
+        pdfcraft_edit::place_lifted_ink(doc, page, &lifted, Some(offset))?;
+    }
     pdfcraft_edit::paste_objects(doc, page, &copied, offset)?;
     Ok(())
 }

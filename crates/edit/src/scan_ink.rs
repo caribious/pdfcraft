@@ -21,7 +21,8 @@ pub struct LiftedInk {
     /// The box of the word's paragraph, in user space.
     pub word: [f64; 4],
     pub ink: ObjRef,
-    pub cover: ObjRef,
+    /// What closes the paper it was lifted from; `None` for a pasted copy, which left no place.
+    pub cover: Option<ObjRef>,
     /// The unit square → where both pictures were taken, in user space.
     pub place: [f64; 6],
 }
@@ -59,7 +60,7 @@ pub fn place_lifted_ink(doc: &mut Document, page: usize, lifted: &LiftedInk, off
     if !lifted.place.iter().chain(&lifted.word).chain(offset.iter().flatten()).all(|v| v.is_finite()) {
         return Err(EditError::Invalid("the scanned word can't be moved there".into()));
     }
-    for picture in std::iter::once(lifted.cover).chain(offset.map(|_| lifted.ink)) {
+    for picture in lifted.cover.into_iter().chain(offset.map(|_| lifted.ink)) {
         doc.update_dict(picture, |d| d.set(LIFTED.to_vec(), Object::Bool(true)))?;
         let p = page_of(doc, page)?;
         let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -68,8 +69,10 @@ pub fn place_lifted_ink(doc: &mut Document, page: usize, lifted: &LiftedInk, off
         res.set(b"XObject".to_vec(), Object::Dict(pictures));
         doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
     }
-    let p = page_of(doc, page)?;
-    place_tagged(doc, &p, COVER, draw(name_of(lifted.cover), lifted.place), false)?;
+    if let Some(cover) = lifted.cover {
+        let p = page_of(doc, page)?;
+        place_tagged(doc, &p, COVER, draw(name_of(cover), lifted.place), false)?;
+    }
     let Some(offset) = offset else { return Ok(()) };
     let p = page_of(doc, page)?;
     let moved = Matrix(lifted.place).then(&Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]])).0;

@@ -18,6 +18,15 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             let words = scanned_words(editor, info, page, &[pdfcraft_edit::ObjectTarget { kind: ObjectKind::Text, index: block }]);
             with_scan_ink(edit, page, words, None)
         }
+        // Shifted by its box and not changed: a move.
+        Edit::EditTextBlock { page, block, ref text, style: pdfcraft_edit::BlockStyle { offset: Some(offset), .. } }
+            if style_only_shifts(&edit)
+                && editor.text_blocks(page).is_ok_and(|blocks| blocks.get(block).is_some_and(|b| b.invisible && b.same_words(text))) =>
+        {
+            let objects = vec![pdfcraft_edit::ObjectTarget { kind: ObjectKind::Text, index: block }];
+            let words = scanned_words(editor, info, page, &objects);
+            with_scan_ink(Edit::MoveObjects { page, objects, offset }, page, words, Some(offset))
+        }
         Edit::EditTextBlock { page, block, text, mut style } => {
             let plain = style == pdfcraft_edit::BlockStyle::default();
             // Only invisible text is sampled; the blocks are usually cached from opening it.
@@ -61,6 +70,12 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
 }
 
 /// The ink of those of `objects` on `page` that are words of a scan.
+/// Whether `edit` changes a paragraph's place and nothing of its style.
+fn style_only_shifts(edit: &Edit) -> bool {
+    matches!(edit, Edit::EditTextBlock { style, .. } if style.offset.is_some()
+        && *style == pdfcraft_edit::BlockStyle { offset: style.offset, ..Default::default() })
+}
+
 fn scanned_words(
     editor: &mut crate::history::Editor,
     info: &pdfcraft_render::DocInfo,

@@ -143,9 +143,15 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
             && left_span > size * 0.5
             && block.rows.iter().all(|row| row_rect(row, lines).is_some_and(|r| ((r[0] + r[2]) / 2.0 - centre).abs() < size));
     }
-    lefts.first().is_some_and(|left| {
-        (centre - page_centre).abs() < size && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
-    })
+    // A number with its text at a tab stop starts where the list does, wherever its middle falls.
+    let tabbed = block.rows.first().is_some_and(|row| {
+        let first = row.first().and_then(|i| lines.get(*i)).filter(|line| opens_with_marker(line.text.trim_start()));
+        first.is_some_and(|line| super::gaps::has_own_gap(line) || (row.len() > 1 && !line.text.trim().contains(' ')))
+    });
+    !tabbed
+        && lefts.first().is_some_and(|left| {
+            (centre - page_centre).abs() < size && neighbour_left(lines, block, size).is_none_or(|edge| (*left - edge).abs() > size * 0.5)
+        })
 }
 
 /// `lines` without the ones that only make another look bold ([`TextLine::struck_again`]).

@@ -1236,7 +1236,8 @@ fn width_frame(
     if open_here || !has_edges(info, page) || session.objects.holds(page) {
         return None;
     }
-    let (block, l, b) = framed?;
+    // A word on a scan is a picture, which no width rewraps: its edges move it, as the rest of it does.
+    let (block, l, b) = framed.filter(|(_, l, _)| !l.invisible)?;
     let start = doc_rect(&body.view, b);
     let state = BoxState::from_rect(start);
     // `TransformBox::text_frame`'s rules, showing the left and right handles only, each side grabbed

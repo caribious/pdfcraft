@@ -1485,3 +1485,26 @@ fn a_number_and_its_text_at_a_tab_stop_stay_one_box() {
     text::replace_block(&mut doc, 0, 0, "1. Crew and yellag ").unwrap();
     assert_eq!(boxes(&doc), ["1. Crew and yellag "], "{}", String::from_utf8_lossy(&page_content_bytes(&doc, 0)));
 }
+
+/// A list item whose middle happens to fall on the page's is not centred: an edit that made it wider or
+/// narrower moved its number.
+#[test]
+fn a_list_item_in_the_middle_of_the_page_is_not_centred() {
+    let text = "Crews meet before sailing";
+    let wide = 12.0 * 11.4;
+    let at = 300.0 - (wide + 22.0) / 2.0;
+    // Each in a clip of its own, as Word's printer writes them.
+    let content = format!(
+        "q 0 0 600 800 re W n BT /F1 12 Tf {at} 700 Td (f\\)) Tj ET Q q 0 0 600 800 re W n BT /F1 12 Tf {} 700 Td ({text}) Tj ET Q",
+        at + 22.0
+    );
+    let centred = |content: &str| {
+        let doc = page(content, "Helvetica-Bold");
+        let (lines, blocks) = (text::text_lines(&doc, 0).unwrap(), text::text_blocks(&doc, 0).unwrap());
+        assert_eq!(blocks.len(), 1);
+        text::is_centred_block(&blocks[0], &lines, 300.0, 12.0)
+    };
+    assert!(!centred(&content));
+    // A heading with its number a space before it can well be.
+    assert!(centred("BT /F1 12 Tf 245 700 Td (1. Crews and sailing) Tj ET"));
+}

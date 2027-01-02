@@ -22,6 +22,8 @@ mod other_forms;
 mod styled;
 
 pub(super) use gaps::{has_own_gap, set_apart};
+#[cfg(test)]
+pub(crate) use grouping::is_centred as is_centred_block;
 pub(super) use grouping::{alignment_frame, group_blocks, group_reading_blocks, is_centred, opens_with_marker};
 pub(super) use ocr_words::rewrite_changed_words;
 pub(super) use other_forms::{has_other_form, has_unread};

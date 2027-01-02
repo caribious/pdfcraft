@@ -275,7 +275,7 @@ pub(crate) fn rows_room(
     crop: [f64; 4],
     (text, style): (Option<&str>, &BlockStyle),
 ) -> Option<f64> {
-    let first = b.lines.first().and_then(|i| lines.get(*i))?;
+    lines.get(*b.lines.first()?)?;
     let of = |row: &Vec<usize>| -> Vec<&TextLine> { row.iter().filter_map(|i| lines.get(*i)).collect() };
     let rows: Vec<([f64; 4], String)> = b
         .rows

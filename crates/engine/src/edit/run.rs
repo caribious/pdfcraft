@@ -1148,7 +1148,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 };
                 let (cover, _) = embed_image(doc, "scan.png", &lifted.cover)?;
                 let ink = if offset.is_some() { embed_image(doc, "scan.png", &lifted.ink)?.0 } else { cover };
-                let lifted = pdfcraft_edit::LiftedInk { word: word.rect, ink, cover, place: lifted.place };
+                let lifted = pdfcraft_edit::LiftedInk { word: word.rect, ink, cover: Some(cover), place: lifted.place };
                 pdfcraft_edit::place_lifted_ink(doc, *page, &lifted, *offset)?;
             }
         }

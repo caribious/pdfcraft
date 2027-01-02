@@ -1739,12 +1739,9 @@ fn lay_out_block(
 /// ascenders to the cap height, else the x-height; only letters with a descender below the
 /// baseline. Keep in step with `ink_extent` in the OCR crate, which sets an OCR layer's words
 /// from the same split.
-pub(crate) fn letter_reach(text: &str) -> Option<(f64, f64)> {
-    letter_reach_in(text, false)
-}
-
-/// [`letter_reach`] for a word in Times when `serif`: shorter capitals and lower case (the OCR
-/// layer's serif words, `ink_extent_in` in the OCR crate).
+///
+/// Times, when `serif`, has shorter capitals and lower case (the OCR layer's serif words,
+/// `ink_extent_in` in the OCR crate).
 pub(crate) fn letter_reach_in(text: &str, serif: bool) -> Option<(f64, f64)> {
     if !text.chars().any(char::is_alphanumeric) {
         return None;
