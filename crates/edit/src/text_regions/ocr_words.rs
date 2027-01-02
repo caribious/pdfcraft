@@ -181,7 +181,7 @@ fn drawn_right(before: &[TextLine], indices: &[usize], after: &[TextLine]) -> Re
     if moved {
         return Err(EditError::Invalid("rewriting these words alone would move the text around them".into()));
     }
-    Ok(drawn.iter().map(|line| line.rect[2]).reduce(f64::max))
+    Ok(drawn.iter().map(|line| line.frame_rect()[2]).reduce(f64::max))
 }
 
 /// Rewrite each change of `plan` in `doc`, last first: a rewrite goes where its words were or at
@@ -217,7 +217,7 @@ fn apply(
         let own_scale = indices.first().and_then(|i| before.get(*i)).map_or(1.0, |line| line.origin.state.scale);
         style.scale = change.squeeze.map(|squeeze| squeeze * own_scale * 100.0);
         // The words on either side stay, with all their ink.
-        let edge = |run: Option<usize>| run.and_then(|run| members.get(run)).and_then(|i| before.get(*i)).map(|line| line.rect);
+        let edge = |run: Option<usize>| run.and_then(|run| members.get(run)).and_then(|i| before.get(*i)).map(TextLine::frame_rect);
         style.cover_between = Some([
             edge(change.runs.start.checked_sub(1)).map_or(f64::NEG_INFINITY, |rect| rect[2]),
             edge(Some(change.runs.end)).map_or(f64::INFINITY, |rect| rect[0]),
@@ -281,7 +281,7 @@ fn close_gap(change: &Change, right: f64, boxes: &[[f64; 4]], redrawn: &mut BTre
 }
 
 /// Rewrite only the words `draft` changes in the invisible phrase `phrase`, or `None` when this
-/// edit is not one that can (it changes the formatting or the lines, the phrase is turned or
+/// edit is not one that can (it changes the formatting or the lines, the phrase is
 /// right-to-left, or its words can't be told apart or kept in place): the caller then rewrites the
 /// whole phrase. Nothing changes in `doc` unless the whole edit works.
 pub(crate) fn rewrite_changed_words(
@@ -307,7 +307,9 @@ pub(crate) fn rewrite_changed_words(
     let phrase_ops: BTreeSet<usize> = phrase.lines.iter().filter_map(|i| joined.get(*i)).flat_map(|line| line.ops.iter().copied()).collect();
     let members: Vec<usize> =
         lines.iter().enumerate().filter(|(_, line)| line.ops.first().is_some_and(|op| phrase_ops.contains(op))).map(|(index, _)| index).collect();
-    if members.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright() || line.visual_order) {
+    // Turned words are measured along their baseline, so they must share its direction.
+    let turn = members.first().and_then(|i| lines.get(*i)).map_or(0.0, TextLine::rotation);
+    if members.iter().filter_map(|i| lines.get(*i)).any(|line| (line.rotation() - turn).abs() > 1.0 || line.visual_order) {
         return None;
     }
     let runs: Vec<Vec<&str>> = members.iter().filter_map(|i| lines.get(*i)).map(|line| line.text.split_whitespace().collect()).collect();
@@ -323,7 +325,7 @@ pub(crate) fn rewrite_changed_words(
     }
     let kept_as = kept_words(&old, &new)?;
     let counts: Vec<usize> = runs.iter().map(Vec::len).collect();
-    let boxes: Vec<[f64; 4]> = members.iter().filter_map(|i| lines.get(*i)).map(|line| line.rect).collect();
+    let boxes: Vec<[f64; 4]> = members.iter().filter_map(|i| lines.get(*i)).map(TextLine::frame_rect).collect();
     let mut redrawn = BTreeSet::new();
     let mut squeezes = BTreeMap::new();
     for _ in 0..MAX_TRIES {

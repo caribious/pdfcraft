@@ -1169,15 +1169,25 @@ impl OcrShot {
         // Each word's box tightened to its ink, and whether the ink is bold: a padded box set the
         // text too large and then squeezed it to the word's width, and an edit redrew it so.
         // A table border read as a word ("|") is no word: it would join the words beside it.
-        let words = fresh
+        let image = self.image.as_ref();
+        let found: Vec<(pdfcraft_ocr::Word, Option<pdfcraft_ocr::ink::Ink>)> = fresh
             .into_iter()
-            .filter(|w| !self.image.as_ref().is_some_and(|image| pdfcraft_ocr::ink::is_rule(image, w.rect)))
+            .filter(|w| !image.is_some_and(|image| pdfcraft_ocr::ink::is_rule(image, w.rect)))
             .map(|w| {
-                let ink = self.image.as_ref().and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect));
+                let text = pdfcraft_ocr::accents::known(&w.text).unwrap_or_else(|| w.text.clone());
+                (pdfcraft_ocr::Word { text, ..w.clone() }, image.and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect)))
+            })
+            .collect();
+        // The type is told from the lines round a word too, an inch and a quarter either way.
+        let inked: Vec<_> = found.iter().filter_map(|(w, ink)| ink.map(|ink| (ink, pdfcraft_ocr::ink::is_bold(&w.text, &ink)))).collect();
+        let mut serifs = image.map(|image| pdfcraft_ocr::ink::serifs(image, &inked, 90.0 * scale)).unwrap_or_default().into_iter();
+        let words = found
+            .iter()
+            .map(|(w, ink)| {
                 let Some(ink) = ink else { return PlacedWord::place(w, to_user) };
                 let tight = pdfcraft_ocr::Word { rect: ink.rect, ..w.clone() };
-                let bold = pdfcraft_ocr::ink::is_bold(&w.text, &ink);
-                let look = self.image.as_ref().map_or_else(Default::default, |image| pdfcraft_ocr::ink::look(image, &w.text, &ink, bold));
+                let bold = pdfcraft_ocr::ink::is_bold(&w.text, ink);
+                let look = pdfcraft_ocr::ink::look(&w.text, ink, bold, serifs.next().unwrap_or(false));
                 PlacedWord { bold, look, ..PlacedWord::place(&tight, to_user) }
             })
             .collect::<Vec<_>>();

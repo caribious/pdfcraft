@@ -831,3 +831,37 @@ fn a_soft_mask_selected_before_a_cm_stays_put_when_the_edit_is_lifted() {
         assert_eq!(ink(&s, id), ink(&plain, plain_id), "{edit:?}: the mask does not hide the new text");
     }
 }
+
+/// A page on its side (a scan turned a quarter): only the word that changes is redrawn, in its own line.
+#[test]
+fn an_edit_of_turned_ocr_text_redraws_only_its_word_and_covers_no_neighbour() {
+    let turned =
+        |text: &str, y: f64, long: f64, x: f64| PlacedWord { origin: [x, y], across: [0.0, -long], up: [8.0, 0.0], ..word(text, 0.0, 1.0, 0.0) };
+    let (mut s, id) = scanned_with(vec![
+        turned("Alpha", 95.0, 30.0, 40.0),
+        turned("beta", 62.0, 20.0, 40.0),
+        turned("Delta", 39.0, 30.0, 40.0),
+        turned("Under", 95.0, 30.0, 30.0),
+    ]);
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    let at = blocks
+        .iter()
+        .position(|b| b.text == "Alpha beta Delta")
+        .unwrap_or_else(|| panic!("{:?}", blocks.iter().map(|b| &b.text).collect::<Vec<_>>()));
+    s.apply(id, Edit::EditTextBlock { page: 0, block: at, text: "Alpha best Delta".into(), style: Default::default() }).unwrap();
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    let shown: Vec<_> = blocks.iter().filter(|b| !b.invisible).collect();
+    assert_eq!(shown.iter().map(|b| b.text.trim()).collect::<Vec<_>>(), ["best"], "only the changed word is drawn");
+    let [x0, y0, x1, y1] = shown[0].rect;
+    assert!(x0 > 33.0 && x1 < 49.0 && y1 < 64.5 && y0 > 41.0, "in its own place: {:?}", shown[0].rect);
+}
+
+/// Letters a scan's layer sets narrower than they are high: a word in the middle of the page moved
+/// aside when it was retyped, by as much as its measured width was off.
+#[test]
+fn a_centred_ocr_word_set_narrow_stays_in_its_place() {
+    let (mut s, id) = scanned_with(vec![PlacedWord { up: [0.0, 20.0], ..word("HARBOUR", 75.0, 125.0, 40.0) }]);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "HARBOUT".into(), style: Default::default() }).unwrap();
+    let [x0, _, x1, _] = s.get(id).unwrap().text_blocks(0)[0].rect;
+    assert!(((x0 + x1) / 2.0 - 100.0).abs() < 1.5, "{x0} {x1}");
+}

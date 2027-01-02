@@ -297,9 +297,52 @@ fn onto_line(px: &Pixels, word: Box4) -> Box4 {
     }
 }
 
-/// Lift the ink of the word at `word` off `rgba` (`w` × `h` opaque pixels, with some of the page
+/// Where a word stands: its box turned to its baseline. The upright box round slanted writing holds a good
+/// deal of what is above and below it.
+#[derive(Clone, Copy, Debug)]
+struct Slant {
+    centre: [f32; 2],
+    /// The direction it reads in.
+    along: [f32; 2],
+    /// Half its length and half its height.
+    half: [f32; 2],
+}
+
+impl Slant {
+    /// Of the word whose upright box is `b`, read `turn` degrees clockwise from left to right. `None` when
+    /// it is level, or so slanted that the box doesn't tell its height.
+    fn of(b: Box4, turn: f32) -> Option<Slant> {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let (s, c) = (sin.abs(), cos.abs());
+        let (wide, high) = ((b[2] - b[0]) as f32, (b[3] - b[1]) as f32);
+        let apart = c * c - s * s;
+        if s.min(c) < 0.005 || apart.abs() < 0.2 {
+            return None;
+        }
+        let (long, tall) = ((wide * c - high * s) / apart, (high * c - wide * s) / apart);
+        (long > 1.0 && tall > 1.0).then_some(Slant {
+            centre: [(b[0] + b[2]) as f32 / 2.0, (b[1] + b[3]) as f32 / 2.0],
+            along: [cos, sin],
+            half: [long / 2.0, tall / 2.0],
+        })
+    }
+
+    /// Whether pixel `i` of a picture `w` wide is in it, or within `pad` of it.
+    fn holds(&self, i: usize, w: usize, pad: f32) -> bool {
+        let (x, y) = ((i % w) as f32 + 0.5 - self.centre[0], (i / w) as f32 + 0.5 - self.centre[1]);
+        let [c, s] = self.along;
+        (x * c + y * s).abs() <= self.half[0] + pad && (y * c - x * s).abs() <= self.half[1] + pad
+    }
+}
+
+/// Whether text that reads `turn` degrees clockwise from left to right runs up or down the picture.
+pub(crate) fn runs_down(turn: f32) -> bool {
+    turn.to_radians().sin().abs() > 0.8
+}
+
+/// Lift the ink of the word at `word`, read `turn` degrees clockwise from left to right, off `rgba` (`w` × `h` opaque pixels, with some of the page
 /// round the word). `None` when no ink shows there.
-pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted> {
+pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, turn: f32, word: Box4) -> Option<Lifted> {
     let word = [word[0].min(w), word[1].min(h), word[2].min(w), word[3].min(h)];
     if w == 0 || h == 0 || rgba.len() != w.checked_mul(h)?.checked_mul(4)? || word[2] <= word[0] || word[3] <= word[1] {
         return None;
@@ -309,8 +352,11 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     let away: Vec<[f32; 3]> = rgb.iter().map(|c| [paper[0] - c[0], paper[1] - c[1], paper[2] - c[2]]).collect();
     let depth: Vec<f32> = away.iter().map(|v| v.iter().fold(0.0f32, |m, d| m.max(d.abs()))).collect();
     let mut px = Pixels { w, h, rgb, away, depth };
+    let boxed = word;
     let word = onto_line(&px, word);
-    let tall = word[3] - word[1];
+    let slant = Slant::of(word, turn).filter(|_| word == boxed);
+    // How high its letters are, which on a page on its side is how wide the box is.
+    let tall = slant.map_or(if runs_down(turn) { word[2] - word[0] } else { word[3] - word[1] }, |slant| (slant.half[1] * 2.0) as usize).max(1);
 
     let (main, second) = inks(&px, word)?;
     // Which pixels are of another ink than the word's.
@@ -322,6 +368,7 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
     // box. Of what goes on out of sight, or is mostly elsewhere, only the part in the box goes.
     let pad = tall / 16 + 1;
     let reach = [word[0].saturating_sub(pad), word[1].saturating_sub(pad), (word[2] + pad).min(w), (word[3] + pad).min(h)];
+    let in_reach = |i: usize| inside(i, w, reach) && slant.is_none_or(|slant| slant.holds(i, w, pad as f32));
     let ruled = rules(&mine, w, h, reach, tall + tall / 2);
     let mut seen = vec![false; mine.len()];
     let mut taken = vec![false; mine.len()];
@@ -337,7 +384,7 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
         let mut span = [w, h, 0, 0];
         while let Some(i) = queue.pop_front() {
             whole.push(i);
-            within += usize::from(inside(i, w, reach));
+            within += usize::from(in_reach(i));
             let (x, y) = (i % w, i / w);
             span = [span[0].min(x), span[1].min(y), span[2].max(x + 1), span[3].max(y + 1)];
             cut_off |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
@@ -363,7 +410,7 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, word: Box4) -> Option<Lifted
         // A letter the box was drawn through is the word's all the same.
         let letter = span[3] - span[1] <= tall + tall / 2 && span[2] - span[0] <= tall + tall / 2;
         let all = !cut_off && (within * 2 >= whole.len() || (letter && within * 5 >= whole.len()));
-        for i in whole.into_iter().filter(|i| all || inside(*i, w, reach)) {
+        for i in whole.into_iter().filter(|i| all || in_reach(*i)) {
             if let Some(t) = taken.get_mut(i) {
                 *t = true;
             }
@@ -564,8 +611,12 @@ mod tests {
 
     /// The page after the word at `word` left it, and the ink on a white sheet.
     fn lifted(sheet: &[[u8; 3]], word: Box4) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
+        lifted_at(sheet, 0.0, word)
+    }
+
+    fn lifted_at(sheet: &[[u8; 3]], turn: f32, word: Box4) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
         let rgba: Vec<u8> = sheet.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-        let l = lift(&rgba, W, H, word).unwrap();
+        let l = lift(&rgba, W, H, turn, word).unwrap();
         let (mut left, mut ink) = (sheet.to_vec(), vec![[255; 3]; W * H]);
         let wide = l.area[2] - l.area[0];
         for (k, (i, c)) in l.ink.as_chunks::<4>().0.iter().zip(l.cover.as_chunks::<4>().0).enumerate() {
@@ -628,9 +679,9 @@ mod tests {
     #[test]
     fn plain_paper_has_no_ink_to_lift() {
         let rgba: Vec<u8> = sheet().iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-        assert!(lift(&rgba, W, H, [50, 50, 100, 80]).is_none());
-        assert!(lift(&rgba, W, H, [50, 50, 50, 80]).is_none());
-        assert!(lift(&rgba[4..], W, H, [50, 50, 100, 80]).is_none());
+        assert!(lift(&rgba, W, H, 0.0, [50, 50, 100, 80]).is_none());
+        assert!(lift(&rgba, W, H, 0.0, [50, 50, 50, 80]).is_none());
+        assert!(lift(&rgba[4..], W, H, 0.0, [50, 50, 100, 80]).is_none());
     }
 
     /// The letters of a stamp keep the white between them where a stroke ran across: it was filled as well.
@@ -694,5 +745,48 @@ mod tests {
         fill(&mut page, [176, 90, 188, 110], black);
         let (left, _) = lifted(&page, [99, 88, 174, 112]);
         assert!((104..168).all(|x| close_to(left[100 * W + x], [253; 3])), "the paper between is clean");
+    }
+
+    /// A line on a page on its side is as high as its box is wide: taken for as high as it is long, the
+    /// lines beside it went along.
+    #[test]
+    fn a_long_line_on_a_page_on_its_side_leaves_the_lines_beside_it() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        for n in 0..12 {
+            [80, 92, 104].into_iter().for_each(|x| fill(&mut page, [x, 6 + n * 15, x + 8, 15 + n * 15], black));
+        }
+        for turn in [90.0, -90.0] {
+            let (left, ink) = lifted_at(&page, turn, [91, 5, 101, 182]);
+            for (x, stays) in [(84, true), (96, false), (108, true)] {
+                assert_eq!(close_to(left[40 * W + x], black), stays, "{turn} {x}");
+                assert_eq!(close_to(ink[40 * W + x], black), !stays, "{turn} {x}");
+            }
+        }
+    }
+
+    /// The upright box round slanted writing holds what is in its corners, above and below the writing.
+    #[test]
+    fn slanted_writing_leaves_what_is_in_the_corners_of_its_box() {
+        let mut page = sheet();
+        // Up to the right by thirty degrees, 160 long and 20 high, from (60, 150).
+        let (sin, cos) = (-30.0f32).to_radians().sin_cos();
+        let point = |along: f32, across: f32| (60.0 + along * cos - across * sin, 150.0 + along * sin + across * cos);
+        let ends = [point(0.0, 0.0), point(160.0, 0.0), point(0.0, 20.0), point(160.0, 20.0)];
+        for along in (0..1600).filter(|n| n / 100 % 2 == 0) {
+            for across in 0..200 {
+                let (x, y) = point(along as f32 / 10.0, across as f32 / 10.0);
+                page[y as usize * W + x as usize] = PEN;
+            }
+        }
+        fill(&mut page, [70, 75, 110, 90], PEN);
+        fill(&mut page, [180, 140, 215, 155], PEN);
+        let edge = |pick: fn(&(f32, f32)) -> f32, most: fn(f32, f32) -> f32| ends.iter().map(pick).reduce(most).unwrap() as usize;
+        let word = [edge(|p| p.0, f32::min), edge(|p| p.1, f32::min), edge(|p| p.0, f32::max) + 1, edge(|p| p.1, f32::max) + 1];
+        let (left, ink) = lifted_at(&page, -30.0, word);
+        assert!(close_to(left[82 * W + 90], PEN) && close_to(left[148 * W + 200], PEN), "the corners stay");
+        let (x, y) = point(85.0, 10.0);
+        let middle = y as usize * W + x as usize;
+        assert!(close_to(left[middle], [253; 3]) && close_to(ink[middle], PEN), "the writing goes along");
     }
 }

@@ -48,6 +48,17 @@ fn view_box(info: &PageInfo, rect: [f64; 4]) -> Option<[f32; 4]> {
     (found.iter().all(|v| v.is_finite()) && x1 > x0 && y1 > y0).then_some(found)
 }
 
+/// The paper's colour, of `ring` (sorted by `luma`): the shade most of it has, so a table rule or a
+/// neighbouring letter in it doesn't count. Its median did between lines of small print set tight,
+/// where more than half of it is ink and the blur around it: a grey box came over the white page.
+fn commonest(ring: &[[f64; 3]], luma: impl Fn(&[f64; 3]) -> f64) -> Option<[f64; 3]> {
+    const WIDE: f64 = 0.08;
+    let shades: Vec<f64> = ring.iter().map(&luma).collect();
+    let end = |from: f64| shades.partition_point(|v| *v <= from + WIDE);
+    let (start, stop) = (0..shades.len()).map(|i| (i, end(shades.get(i).copied().unwrap_or(0.0)))).max_by_key(|(i, e)| e - i)?;
+    ring.get(start + (stop - start) / 2).copied()
+}
+
 /// The type the one-row paragraph `b` is printed in, told from its strokes and, for serifs, those of
 /// the lines of `blocks` round it.
 fn face(
@@ -126,8 +137,12 @@ pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b
         f64::from(i.width) / a.hypot(b)
     });
     let scale = own.filter(|s| s.is_finite()).map_or(TYPE_SCALE, |s| s as f32).clamp(0.5, 600.0 / 72.0);
+    // The way it reads, clockwise from left to right, as the page is seen.
+    let (rise, run) = b.rotation.to_radians().sin_cos();
+    let [from, to] = [centre, [centre[0] + run, centre[1] + rise]].map(|[x, y]| info.user_to_view_f64(x, y));
+    let turn = (to[1] - from[1]).atan2(to[0] - from[0]).to_degrees() as f32;
     // A signature's loops reach past the box its letters were read in.
-    let margin = (word[3] - word[1]) * 0.75;
+    let margin = if crate::scan_ink::runs_down(turn) { word[2] - word[0] } else { word[3] - word[1] } * 0.75;
     let area = [word[0] - margin, word[1] - margin, word[2] + margin, word[3] + margin];
     let pixels = (area[2] - area[0]) * (area[3] - area[1]) * scale * scale;
     let scale = if pixels > MAX_PIXELS { scale * (MAX_PIXELS / pixels).sqrt() } else { scale };
@@ -144,6 +159,7 @@ pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b
         &shot.rgba,
         shot.width as usize,
         shot.height as usize,
+        turn,
         [inner(word[0], x), inner(word[1], y), inner(word[2], x), inner(word[3], y)],
     );
     let Some(found) = found else { return Some(None) };
@@ -202,8 +218,7 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     let by_luma = |a: &[f64; 3], b: &[f64; 3]| luma(a).total_cmp(&luma(b));
     paper.sort_by(by_luma);
     ink.sort_by(by_luma);
-    // The paper is the ring's median, so a table rule or a neighbouring letter in it doesn't count.
-    let paper = paper.get(paper.len() / 2).copied().unwrap_or([1.0; 3]);
+    let paper = commonest(&paper, luma).unwrap_or([1.0; 3]);
     // The ink is the colour of the strokes' core: the pixels within a quarter of the way from the
     // darkest (all but a speck's worth) to the paper. A fixed share of the box's darkest pixels
     // took in the letters' soft edges wherever they fill little of it (thin, spaced capitals),
@@ -221,4 +236,22 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     let standard = ["Helvetica", "Times", "Courier"].iter().any(|name| b.base_font.starts_with(name));
     let face = if standard || b.rows.len() != 1 { None } else { face(&mut renderer, info, page, b, blocks) };
     Some(Scan { paper, ink, face })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Between lines of small print more of what is round a word is ink and blur than paper.
+    #[test]
+    fn the_paper_is_the_commonest_shade_round_a_word() {
+        let grey = |v: f64| [v; 3];
+        let mut ring: Vec<[f64; 3]> = (0..60).map(|n| grey(f64::from(n) / 62.0)).collect();
+        ring.extend([grey(1.0); 40]);
+        assert_eq!(commonest(&ring, |c| c[0]), Some(grey(1.0)), "the median is a grey");
+        let mut dark = vec![grey(0.1); 40];
+        dark.extend((0..60).map(|n| grey(0.2 + f64::from(n) / 80.0)));
+        assert_eq!(commonest(&dark, |c| c[0]), Some(grey(0.1)), "white letters on dark paper");
+        assert_eq!(commonest(&[], |c| c[0]), None);
+    }
 }

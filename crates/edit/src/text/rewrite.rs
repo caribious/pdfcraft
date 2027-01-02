@@ -1510,6 +1510,10 @@ fn lay_out_block(
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
     let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
+    // Letters set narrow or wide by their text matrix, as a scan's words are, run along it by its
+    // other scale: measured by their height, a centred word moved aside and a line wrapped early.
+    let along = Matrix(o.tm).then(&Matrix(o.ctm)).0;
+    let k_along = Some(along[0].hypot(along[1])).filter(|v| v.is_finite() && *v > 1e-6).unwrap_or(k);
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
     // A stand-in for a bitmap Type 3 font is set at the size that font looks, not at its `Tf`
@@ -1626,7 +1630,7 @@ fn lay_out_block(
         // The rows are written without the source's ([`block_ops`]).
         word_spacing: 0.0,
         scale: o_state.scale,
-        k,
+        k: k_along,
     };
     let width = if !upright && style.width.is_none() && members.len() == 1 {
         turned_line_width(first, crop, [dx, dy], width, &text, &advance)
@@ -1667,7 +1671,7 @@ fn lay_out_block(
         source_name: &font_name,
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
-        alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        alignment: Alignment { width, k: k_along, anchored_right, right_edge, rtl },
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,
@@ -1675,7 +1679,7 @@ fn lay_out_block(
         word_spacing_reaches_spaces,
         width,
         scale: o_state.scale,
-        k,
+        k: k_along,
         size,
         space: source.space,
         char_spacing: o_state.char_spacing,
@@ -1760,17 +1764,17 @@ pub(crate) fn letter_reach_in(text: &str, serif: bool) -> Option<(f64, f64)> {
 /// painted over a table rule a few points under a scanned word. Other text keeps its box.
 pub(crate) fn glyph_rect(line: &TextLine) -> [f64; 4] {
     const LETTER_MARGIN: f64 = 0.08;
-    let [x0, y0, x1, y1] = line.rect;
+    let [x0, y0, x1, y1] = line.frame_rect();
     // The layer's faces: Helvetica, and Times for serif words.
     let serif = matches!(line.base_font.as_str(), "Times-Roman" | "Times-Bold");
     let standard = serif || matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold");
-    let Some((top, bottom)) = letter_reach_in(&line.text, serif).filter(|_| standard && line.upright()) else { return line.rect };
+    let Some((top, bottom)) = letter_reach_in(&line.text, serif).filter(|_| standard) else { return line.frame_rect() };
     let em = (y1 - y0) / (0.9 + 0.25);
-    let base = line.origin.baseline;
+    let base = line.frame_origin().1;
     // A scan's letters reach a little past the font's, and their edges blur.
     let (lo, hi) = (base + (bottom - LETTER_MARGIN) * em, base + (top + LETTER_MARGIN) * em);
     if !(em.is_finite() && em > 0.0 && lo >= y0 - 0.01 && hi <= y1 + 0.01) {
-        return line.rect;
+        return line.frame_rect();
     }
     [x0, lo, x1, hi]
 }
@@ -1789,6 +1793,30 @@ pub(crate) fn cover_box(rect: [f64; 4], between: Option<[f64; 2]>) -> [f64; 4] {
     [(rect[0] - pad).max(left.min(rect[0])), rect[1] - pad, (rect[2] + pad).min(right.max(rect[2])), rect[3] + pad]
 }
 
+/// `cover`, the box covering the word `own` of a scan, short of the letters of the lines above and below
+/// it: where lines are set tight, or a stamp's a little askew, it cut their edges off. Where the two
+/// words' boxes overlap it goes halfway.
+fn beside_neighbours(cover: [f64; 4], own: &TextLine, others: &mut dyn Iterator<Item = &TextLine>) -> [f64; 4] {
+    let [x0, mut lo, x1, mut hi] = cover;
+    let word = glyph_rect(own);
+    let middle = (word[1] + word[3]) / 2.0;
+    let (dx, dy) = own.direction();
+    for other in others {
+        let (ox, oy) = other.direction();
+        let near = glyph_rect(other);
+        if ox * dx + oy * dy < 0.999 || near[0] >= x1 || near[2] <= x0 || other.text.trim().is_empty() {
+            continue;
+        }
+        let centre = (near[1] + near[3]) / 2.0;
+        if near[1] > middle && centre > word[3] {
+            hi = hi.min(near[1].max((near[1] + word[3]) / 2.0));
+        } else if near[3] < middle && centre < word[1] {
+            lo = lo.max(near[3].min((near[3] + word[1]) / 2.0));
+        }
+    }
+    [x0, lo, x1, hi]
+}
+
 pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockStyle, ctm: [f64; 6]) -> Result<Vec<Op>, EditError> {
     if !block.invisible {
         return Ok(Vec::new());
@@ -1802,10 +1830,13 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
         let back = Matrix(ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it can't be covered in".into()))?;
         ops.push(Op::new("q", vec![]));
         ops.push(Op::new("rg", colour.map(n).to_vec()));
-        for rect in block.lines.iter().filter_map(|i| lines.get(*i)).map(|l| cover_box(glyph_rect(l), style.cover_between)) {
+        for line in block.lines.iter().filter_map(|i| lines.get(*i)) {
+            let mut others = lines.iter().enumerate().filter(|(i, _)| !block.lines.contains(i)).map(|(_, l)| l);
+            let rect = beside_neighbours(cover_box(glyph_rect(line), style.cover_between), line, &mut others);
+            let (dx, dy) = line.direction();
             let corners = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]];
-            for (i, [x, y]) in corners.into_iter().enumerate() {
-                let (x, y) = back.apply(x, y);
+            for (i, [along, across]) in corners.into_iter().enumerate() {
+                let (x, y) = back.apply(along * dx - across * dy, along * dy + across * dx);
                 if !(x.is_finite() && y.is_finite()) {
                     return Err(EditError::Invalid("the paragraph's area can't be covered".into()));
                 }

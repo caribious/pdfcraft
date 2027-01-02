@@ -285,11 +285,53 @@ pub fn spacing(text: &str, ink: &Ink, face: pdfcraft_fonts::Std14, serif: bool) 
     if (MIN_SPACING..=MAX_SPACING).contains(&extra) { extra } else { 0.0 }
 }
 
-/// The face and spacing of the word `text` whose ink is `ink` ([`is_serif`], [`spacing`]).
-pub fn look(image: &OcrImage, text: &str, ink: &Ink, bold: bool) -> crate::Look {
-    let serif = is_serif(image, ink);
+/// The face and spacing of the word `text` whose ink is `ink`, in `serif` type or not ([`serifs`]).
+pub fn look(text: &str, ink: &Ink, bold: bool, serif: bool) -> crate::Look {
     let (_, face) = crate::face_of(bold, serif);
     crate::Look { serif, spacing: spacing(text, ink, face, serif) }
+}
+
+/// Which of `words` (their ink, and whether it is bold) are set in serif type. One word has few strokes
+/// that end at its foot, and [`is_serif`] of each alone set half the words of a letter in Times and the
+/// rest in Helvetica: unless a word has enough to tell by itself, the lines within `reach` pixels of it
+/// have their say as well.
+pub fn serifs(image: &OcrImage, words: &[(Ink, bool)], reach: f32) -> Vec<bool> {
+    /// As many ends as tell by themselves, and as many of the lines round a word as are asked.
+    const OWN_ENDS: usize = 12;
+    const LEAST_ENDS: usize = 16;
+    const ENOUGH_ENDS: usize = 150;
+    /// The share of feet serif type has over many words: some feet are always lost in the blur.
+    const SERIF_FROM: f64 = 0.3;
+    let ends: Vec<(usize, usize)> = words.iter().map(|(ink, _)| stroke_ends(image, ink)).collect();
+    let middle = |ink: &Ink| (ink.rect[1] + ink.rect[3]) / 2.0;
+    words
+        .iter()
+        .zip(&ends)
+        .map(|((ink, _), (feet, plain))| {
+            let alone = *feet >= 2 && *feet as f64 >= (feet + plain) as f64 * SERIF_SHARE;
+            if feet + plain >= OWN_ENDS {
+                return alone;
+            }
+            // A bold stroke is about as wide as its foot, so bold words tell nothing of the others.
+            let mut near: Vec<(f32, (usize, usize))> = words
+                .iter()
+                .zip(&ends)
+                .filter(|((_, bold), _)| !bold)
+                .map(|((other, _), ends)| ((middle(other) - middle(ink)).abs(), *ends))
+                .filter(|(away, _)| *away <= reach)
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut sum = (0usize, 0usize);
+            for (_, (feet, plain)) in near {
+                if sum.0 + sum.1 >= ENOUGH_ENDS {
+                    break;
+                }
+                sum = (sum.0 + feet, sum.1 + plain);
+            }
+            let all = sum.0 + sum.1;
+            if all < LEAST_ENDS { alone } else { sum.0 as f64 >= all as f64 * SERIF_FROM }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -431,5 +473,37 @@ mod tests {
         assert_eq!(measure(&image(100, 80, &[]), [5.0, 5.0, 95.0, 65.0]), None);
         assert_eq!(measure(&img, [5.0, 5.0, 95.0, 65.0]), None);
         assert_eq!(measure(&img, [f32::NAN, 5.0, 95.0, 65.0]), None);
+    }
+
+    /// A word of few strokes is set in the type of the lines round it, and a longer one in its own.
+    #[test]
+    fn a_short_word_is_in_the_type_of_the_lines_round_it() {
+        // Lines of stems, 40 pixels apart; those of `feet` stand on a serif's foot.
+        let sheet = |lines: &[(u32, bool)]| {
+            let mut ink = Vec::new();
+            for (line, (stems, feet)) in lines.iter().enumerate() {
+                let y = 10 + line as u32 * 40;
+                for n in 0..*stems {
+                    ink.push([20 + n * 20, y, 24 + n * 20, y + 24]);
+                    if *feet {
+                        ink.push([16 + n * 20, y + 22, 28 + n * 20, y + 24]);
+                    }
+                }
+            }
+            let image = image(500, 300, &ink);
+            let words: Vec<(Ink, bool)> = lines
+                .iter()
+                .enumerate()
+                .map(|(line, (stems, _))| {
+                    let y = 6.0 + line as f32 * 40.0;
+                    (measure(&image, [12.0, y, 16.0 + *stems as f32 * 20.0, y + 32.0]).unwrap(), false)
+                })
+                .collect();
+            serifs(&image, &words, 200.0)
+        };
+        assert_eq!(sheet(&[(2, false), (20, true), (20, true)]), [true, true, true], "two plain stems in a serif letter");
+        assert_eq!(sheet(&[(2, true), (20, false), (20, false)]), [false, false, false], "two feet in a sans one");
+        assert_eq!(sheet(&[(20, true), (20, false), (20, false)]), [true, false, false], "a line of its own type keeps it");
+        assert_eq!(sheet(&[(3, true)]), [true], "nothing round it: by itself");
     }
 }
