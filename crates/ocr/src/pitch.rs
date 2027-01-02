@@ -30,6 +30,13 @@ const PEAK_FLOOR: f64 = 0.05;
 const PEAK_SHARE: f64 = 0.6;
 /// Lines closer together than this, in detector pixels, are small print.
 pub(crate) const SMALL_PITCH: f64 = 9.0;
+/// What repeats closer than this, in detector pixels, is the strokes of letters and no lines.
+const LEAST_PITCH: f64 = 4.0;
+/// A peak of one block's own autocorrelation at least this strong is that of lines of text: a block has far
+/// fewer lines to average over than the page.
+const BLOCK_PEAK: f64 = 0.3;
+/// This many blocks of small print are worth reading the page in tiles for.
+const SMALL_BLOCKS: usize = 3;
 
 /// What the pixels of a page say about its lines of text.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,11 +80,29 @@ pub(crate) fn lines(pixels: &[u8], width: u32, height: u32, channels: usize, inp
         return Lines::Blank;
     }
     let to_input = |lag: usize, len: u32, input: u32| lag as f64 * f64::from(grey.step) * f64::from(input) / f64::from(len);
+    let (down_to, across_to) = (|lag| to_input(lag, height, input.1), |lag| to_input(lag, width, input.0));
+    // A form in large type with a few paragraphs of small print: on the average the large type wins,
+    // and the small print was read in shreds. Each block goes by the way its own lines lie.
+    let mut small: Vec<f64> = down
+        .blocks
+        .iter()
+        .zip(&across.blocks)
+        .filter_map(|(d, a)| match (*d, *a) {
+            (Some((lag, d)), a) if d >= BLOCK_PEAK && a.is_none_or(|(_, a)| d >= a) => Some(down_to(lag)),
+            (_, Some((lag, a))) if a >= BLOCK_PEAK => Some(across_to(lag)),
+            _ => None,
+        })
+        .filter(|p| (LEAST_PITCH..SMALL_PITCH).contains(p))
+        .collect();
+    small.sort_by(f64::total_cmp);
+    if let Some(pitch) = small.get(small.len() / 2).filter(|_| small.len() >= SMALL_BLOCKS) {
+        return Lines::Pitch(*pitch);
+    }
     match (peak(&down.correlation), peak(&across.correlation)) {
         (None, None) => Lines::Unclear,
-        (Some((lag, d)), Some((_, a))) if d >= a => Lines::Pitch(to_input(lag, height, input.1)),
-        (Some((lag, _)), None) => Lines::Pitch(to_input(lag, height, input.1)),
-        (_, Some((lag, _))) => Lines::Pitch(to_input(lag, width, input.0)),
+        (Some((lag, d)), Some((_, a))) if d >= a => Lines::Pitch(down_to(lag)),
+        (Some((lag, _)), None) => Lines::Pitch(down_to(lag)),
+        (_, Some((lag, _))) => Lines::Pitch(across_to(lag)),
     }
 }
 
@@ -98,9 +123,12 @@ enum Axis {
     Across,
 }
 
-/// The averaged autocorrelation of one axis, and whether any block had ink.
+/// The averaged autocorrelation of one axis, the line pitch of each block that shows one by itself, and
+/// whether any block had ink.
 struct Curve {
     correlation: Vec<f64>,
+    /// The pitch and its strength, if any, of the blocks of the page row by row.
+    blocks: Vec<Option<(usize, f64)>>,
     inked: bool,
 }
 
@@ -150,8 +178,9 @@ impl Grey {
         let (block, side) = (along / GRID as usize, across / GRID as usize);
         let mut total = vec![0f64; reach + 1];
         let (mut blocks, mut inked) = (0usize, false);
+        let mut own = vec![None; (GRID * GRID) as usize];
         if side == 0 || block < 2 * reach + 2 {
-            return Curve { correlation: Vec::new(), inked: false };
+            return Curve { correlation: Vec::new(), blocks: vec![None; (GRID * GRID) as usize], inked: false };
         }
         let mut profile = vec![0f64; block];
         for i in 0..GRID as usize {
@@ -175,17 +204,23 @@ impl Grey {
                 }
                 inked = true;
                 blocks += 1;
-                for (lag, t) in total.iter_mut().enumerate() {
-                    let c: f64 = detrended.iter().zip(detrended.iter().skip(lag)).map(|(a, b)| a * b).sum();
-                    *t += c / energy;
+                let block: Vec<f64> =
+                    (0..=reach).map(|lag| detrended.iter().zip(detrended.iter().skip(lag)).map(|(a, b)| a * b).sum::<f64>() / energy).collect();
+                total.iter_mut().zip(&block).for_each(|(t, c)| *t += c);
+                let at = match axis {
+                    Axis::Down => i * GRID as usize + j,
+                    Axis::Across => j * GRID as usize + i,
+                };
+                if let Some(own) = own.get_mut(at) {
+                    *own = peak(&block);
                 }
             }
         }
         if blocks == 0 {
-            return Curve { correlation: Vec::new(), inked };
+            return Curve { correlation: Vec::new(), blocks: vec![None; (GRID * GRID) as usize], inked };
         }
         total.iter_mut().for_each(|t| *t /= blocks as f64);
-        Curve { correlation: total, inked }
+        Curve { correlation: total, blocks: own, inked }
     }
 }
 
@@ -293,6 +328,19 @@ mod tests {
             let px: Vec<u8> = print(30, false).into_iter().flat_map(|v| std::iter::repeat_n(v, channels)).collect();
             assert_eq!(super::lines(&px, w, h, channels, INPUT), lines, "{channels} channels");
         }
+    }
+
+    /// A form in large type with a few paragraphs of small print in one corner.
+    #[test]
+    fn a_corner_of_small_print_has_the_page_tiled() {
+        let (w, h) = A4;
+        let (mut page, small) = (print(100, false), print(30, false));
+        for y in 200..h / 3 + 200 {
+            let row = (y * w) as usize;
+            page[row..row + w as usize / 2].copy_from_slice(&small[row..row + w as usize / 2]);
+        }
+        let lines = lines(&page, w, h, 1, INPUT);
+        assert!(lines.wants_tiles(), "{lines:?}");
     }
 
     #[test]

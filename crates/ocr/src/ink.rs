@@ -65,7 +65,14 @@ impl<'a> Grid<'a> {
         // stops at its edges.
         let past = |a: i64, b: i64, on: &dyn Fn(i64) -> bool| (1..=RUN_ON).any(|d| on(a - d)) && (1..=RUN_ON).any(|d| on(b - 1 + d));
         let rule_rows = (y0..y1).map(|y| (x0..x1).filter(|&x| ink(x, y)).count() as i64 * 10 >= w * 9 && past(x0, x1, &|x| ink(x, y))).collect();
-        let rule_cols = (x0..x1).map(|x| (y0..y1).filter(|&y| ink(x, y)).count() as i64 * 10 >= h * 9 && past(y0, y1, &|y| ink(x, y))).collect();
+        // The blur round a heavy stem runs on a little too, at both ends; a rule beside it goes on well past one.
+        let far = (h / 4).max(RUN_ON + 1);
+        let rule_cols = (x0..x1)
+            .map(|x| {
+                let on = |y: i64| ink(x, y);
+                (y0..y1).filter(|&y| on(y)).count() as i64 * 10 >= h * 9 && past(y0, y1, &on) && (on(y0 - far) || on(y1 - 1 + far))
+            })
+            .collect();
         Some(Grid { image, x0, y0, x1, y1, rule_rows, rule_cols })
     }
 
@@ -94,6 +101,47 @@ pub fn is_rule(image: &OcrImage, rect: [f32; 4]) -> bool {
     }
     // A speck or two of blur beside the rule is still only the rule.
     on > 0 && off * 20 <= on
+}
+
+/// `rect`, a word's box, with the whole of the letters its sides cut through: the reader drew it from the middle of
+/// a first letter, whose other half stayed on the page when the word was replaced. A side goes on while there is ink
+/// beside it, not past the boxes of `others` and by no more than most of the word's height: what goes on further is no letter.
+pub fn whole(image: &OcrImage, rect: [f32; 4], others: &[[f32; 4]]) -> [f32; 4] {
+    let most = (rect[3] - rect[1]) * 0.7;
+    // Closer than this, the two are read as one word.
+    let space = (rect[3] - rect[1]) * 0.25;
+    let free = [rect[0] - most, rect[2] + most];
+    let (mut from, mut to) = (rect[0] - most, rect[2] + most);
+    for o in others.iter().filter(|o| **o != rect && o[1].max(rect[1]) < o[3].min(rect[3])) {
+        let middle = (rect[0] + rect[2]) / 2.0;
+        if (o[0] + o[2]) / 2.0 < middle {
+            from = from.max((o[2] + space).min(rect[0]));
+        } else {
+            to = to.min((o[0] - space).max(rect[2]));
+        }
+    }
+    let Some(g) = Grid::of(image, [from.max(0.0), rect[1], to, rect[3]]) else { return rect };
+    let inked = |x: i64| (g.y0..g.y1).filter(|&y| g.ink(x, y) && !g.on_rule(x, y)).count() >= 2;
+    let (left, right) = (rect[0].floor().max(0.0) as i64, rect[2].ceil() as i64 - 1);
+    // Letters of one word stand closer than words do: a whole letter left out is the word's as well. Not where
+    // another word is near, whose own first letter may be the one left out.
+    let gap = ((rect[3] - rect[1]) * 0.1) as i64;
+    let side = |from: i64, step: i64, end: i64, gap: i64| {
+        let (mut x, mut last, mut blank) = (from, None, 0);
+        while (x - end) * step <= 0 && blank <= gap {
+            if inked(x) {
+                (last, blank) = (Some(x), 0);
+            } else {
+                blank += 1;
+            }
+            x += step;
+        }
+        // Ink all the way to where it was looked for is a drawing or another word, not the rest of a letter.
+        last.filter(|last| *last != from && *last != end)
+    };
+    let first = side(left, -1, g.x0, if from > free[0] { 0 } else { gap }).map_or(rect[0], |x| x as f32);
+    let last = side(right, 1, g.x1 - 1, if to < free[1] { 0 } else { gap }).map_or(rect[2], |x| (x + 1) as f32);
+    [first.min(rect[0]), rect[1], last.max(rect[2]), rect[3]]
 }
 
 /// The ink in `rect` (image pixels, `[left, top, right, bottom]`), or `None` when there is too
@@ -375,33 +423,37 @@ pub fn look(text: &str, ink: &Ink, bold: bool, serif: bool, italic: bool) -> cra
     crate::Look { serif, italic, spacing: spacing(text, ink, face, serif) }
 }
 
-/// Which of `words` (their ink, and whether it is bold) are set in serif type. One word has few strokes
+/// Which of `words` (their ink, whether it is bold, and whether there are letters in it) are set in serif type. One word has few strokes
 /// that end at its foot, and [`is_serif`] of each alone set half the words of a letter in Times and the
 /// rest in Helvetica: unless a word has enough to tell by itself, the lines within `reach` pixels of it
 /// have their say as well.
-pub fn serifs(image: &OcrImage, words: &[(Ink, bool)], reach: f32) -> Vec<bool> {
+pub fn serifs(image: &OcrImage, words: &[(Ink, bool, bool)], reach: f32) -> Vec<bool> {
     /// As many ends as tell by themselves, and as many of the lines round a word as are asked.
     const OWN_ENDS: usize = 12;
     const LEAST_ENDS: usize = 16;
     const ENOUGH_ENDS: usize = 150;
+    /// Up to this share of feet a long word is in sans type.
+    const FEW_FEET: f64 = 0.15;
     /// The share of feet serif type has over many words: some feet are always lost in the blur.
     const SERIF_FROM: f64 = 0.3;
-    let ends: Vec<(usize, usize)> = words.iter().map(|(ink, _)| stroke_ends(image, ink)).collect();
+    // Figures have feet of their own in a sans face (1, 2, 4, 7): they are as the letters round them.
+    let ends: Vec<(usize, usize)> = words.iter().map(|(ink, _, letters)| if *letters { stroke_ends(image, ink) } else { (0, 0) }).collect();
     let middle = |ink: &Ink| (ink.rect[1] + ink.rect[3]) / 2.0;
     words
         .iter()
         .zip(&ends)
-        .map(|((ink, _), (feet, plain))| {
+        .map(|((ink, ..), (feet, plain))| {
             let alone = *feet >= 2 && *feet as f64 >= (feet + plain) as f64 * SERIF_SHARE;
-            if feet + plain >= OWN_ENDS {
+            // An underline hides the feet: neither many nor few of them is no answer.
+            if feet + plain >= OWN_ENDS && (alone || *feet as f64 <= (feet + plain) as f64 * FEW_FEET) {
                 return alone;
             }
             // A bold stroke is about as wide as its foot, so bold words tell nothing of the others.
             let mut near: Vec<(f32, (usize, usize))> = words
                 .iter()
                 .zip(&ends)
-                .filter(|((_, bold), _)| !bold)
-                .map(|((other, _), ends)| ((middle(other) - middle(ink)).abs(), *ends))
+                .filter(|((_, bold, _), _)| !bold)
+                .map(|((other, ..), ends)| ((middle(other) - middle(ink)).abs(), *ends))
                 .filter(|(away, _)| *away <= reach)
                 .collect();
             near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -559,11 +611,24 @@ mod tests {
         assert_eq!(measure(&img, [f32::NAN, 5.0, 95.0, 65.0]), None);
     }
 
+    /// A box that starts or ends in the middle of a letter takes in all of it, but not the word beside it.
+    #[test]
+    fn a_box_that_cuts_a_letter_takes_all_of_it() {
+        let image = image(300, 60, &[[20, 20, 24, 40], [60, 20, 72, 40], [80, 20, 84, 40], [90, 20, 104, 40], [120, 20, 290, 40]]);
+        assert_eq!(whole(&image, [66.0, 16.0, 97.0, 44.0], &[]), [60.0, 16.0, 104.0, 44.0]);
+        assert_eq!(whole(&image, [57.0, 16.0, 87.0, 44.0], &[]), [57.0, 16.0, 87.0, 44.0], "whole already");
+        assert_eq!(whole(&image, [66.0, 16.0, 97.0, 44.0], &[[40.0, 16.0, 64.0, 44.0]])[0], 66.0, "up to the word beside it");
+        let close = super::tests::image(300, 60, &[[20, 20, 25, 40], [27, 20, 40, 40], [42, 20, 60, 40]]);
+        assert_eq!(whole(&close, [27.0, 16.0, 60.0, 44.0], &[]), [20.0, 16.0, 60.0, 44.0], "a first letter left out");
+        assert_eq!(whole(&close, [42.0, 16.0, 60.0, 44.0], &[[20.0, 16.0, 33.0, 44.0]])[0], 42.0, "not the end of the word before it");
+        assert_eq!(whole(&image, [57.0, 16.0, 130.0, 44.0], &[])[2], 130.0, "what goes on and on is no letter");
+    }
+
     /// A word of few strokes is set in the type of the lines round it, and a longer one in its own.
     #[test]
     fn a_short_word_is_in_the_type_of_the_lines_round_it() {
         // Lines of stems, 40 pixels apart; those of `feet` stand on a serif's foot.
-        let sheet = |lines: &[(u32, bool)]| {
+        let sheet = |lines: &[(u32, bool)], figures: Option<usize>| {
             let mut ink = Vec::new();
             for (line, (stems, feet)) in lines.iter().enumerate() {
                 let y = 10 + line as u32 * 40;
@@ -575,20 +640,21 @@ mod tests {
                 }
             }
             let image = image(500, 300, &ink);
-            let words: Vec<(Ink, bool)> = lines
+            let words: Vec<(Ink, bool, bool)> = lines
                 .iter()
                 .enumerate()
                 .map(|(line, (stems, _))| {
                     let y = 6.0 + line as f32 * 40.0;
-                    (measure(&image, [12.0, y, 16.0 + *stems as f32 * 20.0, y + 32.0]).unwrap(), false)
+                    (measure(&image, [12.0, y, 16.0 + *stems as f32 * 20.0, y + 32.0]).unwrap(), false, figures != Some(line))
                 })
                 .collect();
             serifs(&image, &words, 200.0)
         };
-        assert_eq!(sheet(&[(2, false), (20, true), (20, true)]), [true, true, true], "two plain stems in a serif letter");
-        assert_eq!(sheet(&[(2, true), (20, false), (20, false)]), [false, false, false], "two feet in a sans one");
-        assert_eq!(sheet(&[(20, true), (20, false), (20, false)]), [true, false, false], "a line of its own type keeps it");
-        assert_eq!(sheet(&[(3, true)]), [true], "nothing round it: by itself");
+        assert_eq!(sheet(&[(2, false), (20, true), (20, true)], None), [true, true, true], "two plain stems in a serif letter");
+        assert_eq!(sheet(&[(2, true), (20, false), (20, false)], None), [false, false, false], "two feet in a sans one");
+        assert_eq!(sheet(&[(20, true), (20, false), (20, false)], None), [true, false, false], "a line of its own type keeps it");
+        assert_eq!(sheet(&[(3, true)], None), [true], "nothing round it: by itself");
+        assert_eq!(sheet(&[(13, true), (20, false)], Some(0)), [false, false], "figures are as the letters beside them, whatever feet they have");
     }
 
     /// Letters that lean are italics; a word too short to say is as its neighbour on the line.

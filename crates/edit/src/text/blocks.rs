@@ -594,6 +594,9 @@ pub struct BlockStyle {
     /// the words the draft changes, and leave the rest as the scan shows them (#3313). The session
     /// sets this; a caller that sets it should also give `cover`.
     pub changed_words_only: bool,
+    /// For an invisible paragraph: how thick the scan prints its strokes (points), and how thick those of the face
+    /// the new text is set in are (em). Print that is heavier than the face is drawn with a line round its letters.
+    pub print: Option<[f64; 2]>,
     /// How far across [`BlockStyle::cover`] may reach, whatever its padding: the edges of the words
     /// on either side that stay (user space).
     pub cover_between: Option<[f64; 2]>,

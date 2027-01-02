@@ -880,3 +880,13 @@ fn an_italic_ocr_word_stays_italic_when_edited() {
         assert_eq!((shown.text.trim(), shown.base_font.as_str()), ("Lanterns", font));
     }
 }
+
+/// A dotted line is one stop in a scan's layer, as wide as the line: what is typed for it is not stretched to that.
+#[test]
+fn a_letter_typed_for_a_dotted_line_keeps_its_shape() {
+    let (mut s, id) = scanned_with(vec![word("Harbour", 20.0, 60.0, 40.0), word(".", 63.0, 120.0, 40.0)]);
+    s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Harbour 8".into(), style: Default::default() }).unwrap();
+    let blocks = s.get(id).unwrap().text_blocks(0);
+    let shown = blocks.iter().find(|b| !b.invisible).unwrap();
+    assert!(shown.rect[2] - shown.rect[0] < 9.0, "{:?} {:?}", shown.text, shown.rect);
+}

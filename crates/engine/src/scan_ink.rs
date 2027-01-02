@@ -363,6 +363,9 @@ impl Slant {
     }
 }
 
+/// How high a printed letter is at least, in points.
+const LEAST_PRINT: f32 = 3.5;
+
 /// A piece of ink that hangs together.
 struct Piece {
     /// How many columns it is wide and rows high, as the word reads.
@@ -406,10 +409,33 @@ fn joined(words: &[Box4], turn: f32) -> Vec<Box4> {
     boxes
 }
 
+/// `words`, those of one line, with a box that was read much too high, into the line above or below, no higher than that
+/// of the word nearest to it allows: half of that other line went along.
+fn level_with(words: &[Box4], turn: f32) -> Vec<Box4> {
+    let down = runs_down(turn);
+    let way = |b: &Box4| if down { [b[1], b[3], b[0], b[2]] } else { [b[0], b[2], b[1], b[3]] };
+    let high = |b: &[usize; 4]| b[3].saturating_sub(b[2]);
+    let mut heights: Vec<usize> = words.iter().map(|b| high(&way(b))).collect();
+    heights.sort_unstable();
+    let Some(usual) = heights.get(heights.len().saturating_sub(1) / 2).copied() else { return Vec::new() };
+    let fits = |b: &[usize; 4]| high(b) * 4 <= usual * 5;
+    let level = |b: &Box4| {
+        let [start, end, top, bottom] = way(b);
+        if fits(&[start, end, top, bottom]) {
+            return *b;
+        }
+        let away = |o: &[usize; 4]| (o[0] + o[1]).abs_diff(start + end);
+        let Some([_, _, t, l]) = words.iter().map(way).filter(|o| fits(o) && o[2] < bottom && o[3] > top).min_by_key(away) else { return *b };
+        let (top, bottom) = (top.max(t.saturating_sub(usual / 5)), bottom.min(l + usual / 5));
+        if down { [top, start, bottom, end] } else { [start, top, end, bottom] }
+    };
+    words.iter().map(level).collect()
+}
+
 /// Lift the ink of the text at `word`, read `turn` degrees clockwise from left to right, off `rgba` (`w` × `h`
-/// opaque pixels, with some of the page round it). `words` are the boxes of the words it is made of. `None`
+/// opaque pixels, `point` of them to a point, with some of the page round it). `words` are the boxes of the words it is made of. `None`
 /// when no ink shows there.
-pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, turn: f32, word: Box4, words: &[Box4]) -> Option<Lifted> {
+pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, point: f32, turn: f32, word: Box4, words: &[Box4]) -> Option<Lifted> {
     let word = [word[0].min(w), word[1].min(h), word[2].min(w), word[3].min(h)];
     if w == 0 || h == 0 || rgba.len() != w.checked_mul(h)?.checked_mul(4)? || word[2] <= word[0] || word[3] <= word[1] {
         return None;
@@ -422,8 +448,8 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, turn: f32, word: Box4, words
     let boxed = word;
     let word = onto_line(&px, word);
     let slant = Slant::of(word, turn).filter(|_| word == boxed);
-    let words = if word == boxed && slant.is_none() { words } else { &[] };
-    let parts = joined(words, turn);
+    let words = if word == boxed && slant.is_none() { level_with(words, turn) } else { Vec::new() };
+    let parts = joined(&words, turn);
     // How high its letters are, which on a page on its side is how wide the box is.
     let across = |b: &Box4| if runs_down(turn) { b[2].saturating_sub(b[0]) } else { b[3].saturating_sub(b[1]) };
     let tall = match slant {
@@ -492,11 +518,13 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, turn: f32, word: Box4, words
         }
         // A letter the box was drawn through is the word's all the same.
         let letter = span[3] - span[1] <= tall + tall / 2 && span[2] - span[0] <= tall + tall / 2;
-        // Not so where each word has its own box: a letter mostly out of them all is the next line's.
+        // Not so where each word has its own box: a letter mostly out of them all is the next line's, and so
+        // are letters that run together.
+        let (wide, high) = (span[2] - span[0], span[3] - span[1]);
+        let (wide, high) = if runs_down(turn) { (high, wide) } else { (wide, high) };
+        let beside = !parts.is_empty() && high <= tall + tall / 2;
         let all = !cut_off && (within * 2 >= whole.len() || (letter && parts.is_empty() && within * 5 >= whole.len()));
-        if within > 0 && (all || cut_off || !letter || parts.is_empty()) {
-            let (wide, high) = (span[2] - span[0], span[3] - span[1]);
-            let (wide, high) = if runs_down(turn) { (high, wide) } else { (wide, high) };
+        if within > 0 && (all || cut_off || !beside) {
             pieces.push(Piece { wide, high, colour: colour(&px, &whole), goes: whole.into_iter().filter(|i| all || in_reach(*i)).collect() });
         }
     }
@@ -509,8 +537,9 @@ pub(crate) fn lift(rgba: &[u8], w: usize, h: usize, turn: f32, word: Box4, words
         .filter(|piece| piece.high * 5 >= tall * 2 && piece.wide * 2 >= piece.high * 3)
         .map(|piece| piece.colour);
     let printed = |piece: &Piece| hand.is_some_and(|hand| (hand - piece.colour).abs() > 0.07 && piece.high * 5 < tall);
-    // One or two are its own stops and dots.
-    let line = pieces.iter().filter(|piece| printed(piece)).count() > 3;
+    // A few are its own, and what is lower than the smallest print is the dots and stops of a line in two
+    // colours, one of them underlined.
+    let line = pieces.iter().filter(|piece| printed(piece) && piece.high as f32 >= LEAST_PRINT * point).count() > 3;
     for piece in &pieces {
         let print = line && printed(piece);
         for i in piece.goes.iter().filter(|_| !print) {
@@ -659,6 +688,19 @@ fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [
             }
         }
     }
+    // A rule that runs through the hole goes on past it. One above and one below a word are two rules: the word's
+    // place between them was filled from the one to the other.
+    let goes_on = |from: usize, to: usize| {
+        let (x, y) = ((to % w) as isize, (to / w) as isize);
+        let (dx, dy) = ((x - (from % w) as isize).signum(), (y - (from / w) as isize).signum());
+        let on = |x: isize, y: isize| x >= 0 && y >= 0 && x < w as isize && y < h as isize && px.at(y as usize * w + x as usize).1 > GRAIN;
+        let steps = (0..rule.1.max(4) as isize)
+            .map(|n| (x + dx * n, y + dy * n))
+            .take_while(|(x, y)| (0..w as isize).contains(x) && (0..h as isize).contains(y));
+        let (inked, all) =
+            steps.fold((0, 0), |(inked, all), (x, y)| (inked + usize::from((-1..=1).any(|off| on(x + dy * off, y + dx * off))), all + 1));
+        inked * 5 >= all * 4
+    };
     let apart = |a: usize, b: usize| (a % w).abs_diff(b % w) + (a / w).abs_diff(b / w);
     (0..hole.len())
         .map(|i| {
@@ -684,7 +726,8 @@ fn close(px: &Pixels, hole: &[bool], under: &[bool], near: Option<f32>, paper: [
             };
             let inked = |s: Option<usize>| s.filter(|s| px.at(*s).1 > INK);
             let across = [(side[0], side[1]), (side[2], side[3])].into_iter().filter_map(|(a, b)| Some((inked(a)?, inked(b)?)));
-            let across = across.filter(|(a, b)| apart(*a, *b) <= rule.1 || (flag(rule.0, *a) && flag(rule.0, *b)));
+            let across =
+                across.filter(|(a, b)| apart(*a, *b) <= rule.1 || (flag(rule.0, *a) && flag(rule.0, *b) && goes_on(*b, *a) && goes_on(*a, *b)));
             let closest = across.min_by_key(|(a, b)| apart(*a, i) + apart(*b, i));
             let filled = match closest {
                 Some((a, b)) => mix(&[a, b], false),
@@ -723,7 +766,7 @@ mod tests {
 
     fn lifted_of(sheet: &[[u8; 3]], turn: f32, word: Box4, words: &[Box4]) -> (Vec<[u8; 3]>, Vec<[u8; 3]>) {
         let rgba: Vec<u8> = sheet.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-        let l = lift(&rgba, W, H, turn, word, words).unwrap();
+        let l = lift(&rgba, W, H, 2.0, turn, word, words).unwrap();
         let (mut left, mut ink) = (sheet.to_vec(), vec![[255; 3]; W * H]);
         let wide = l.area[2] - l.area[0];
         for (k, (i, c)) in l.ink.as_chunks::<4>().0.iter().zip(l.cover.as_chunks::<4>().0).enumerate() {
@@ -772,6 +815,36 @@ mod tests {
         assert!(close_to(ink[100 * W + 102], black));
     }
 
+    /// One word's box reaches into the line above: what stands there stays.
+    #[test]
+    fn a_box_read_too_high_leaves_the_line_above() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        for n in 0..12 {
+            fill(&mut page, [40 + n * 16, 70, 50 + n * 16, 84], black);
+            fill(&mut page, [40 + n * 16, 94, 50 + n * 16, 108], black);
+        }
+        let words = [[38, 92, 84, 110], [86, 68, 148, 110], [150, 92, 232, 110]];
+        let (left, _) = lifted_of(&page, 0.0, [38, 68, 232, 110], &words);
+        assert!((0..12).all(|n| close_to(left[77 * W + 45 + n * 16], black)), "the line above is whole");
+        assert!((0..12).all(|n| close_to(left[101 * W + 45 + n * 16], [253; 3])), "the line is gone");
+    }
+
+    /// A word between two rules that its box touches leaves paper between them, and the rules.
+    #[test]
+    fn a_word_between_two_rules_leaves_the_paper_between_them() {
+        let black = [20, 20, 20];
+        let mut page = sheet();
+        fill(&mut page, [0, 84, 300, 87], black);
+        fill(&mut page, [0, 124, 300, 127], black);
+        (0..8).for_each(|n| fill(&mut page, [60 + n * 20, 82, 68 + n * 20, 128], black));
+        let (left, _) = lifted(&page, [58, 80, 215, 130]);
+        for x in 62..206 {
+            assert!((92..119).all(|y| close_to(left[y * W + x], [253; 3])), "paper at {x}");
+        }
+        assert!((0..300).all(|x| close_to(left[85 * W + x], black) && close_to(left[125 * W + x], black)), "the rules are whole");
+    }
+
     /// One uneven ink is no two: a stamp's word goes whole.
     #[test]
     fn a_word_in_one_uneven_ink_goes_whole() {
@@ -786,9 +859,9 @@ mod tests {
     #[test]
     fn plain_paper_has_no_ink_to_lift() {
         let rgba: Vec<u8> = sheet().iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-        assert!(lift(&rgba, W, H, 0.0, [50, 50, 100, 80], &[]).is_none());
-        assert!(lift(&rgba, W, H, 0.0, [50, 50, 50, 80], &[]).is_none());
-        assert!(lift(&rgba[4..], W, H, 0.0, [50, 50, 100, 80], &[]).is_none());
+        assert!(lift(&rgba, W, H, 2.0, 0.0, [50, 50, 100, 80], &[]).is_none());
+        assert!(lift(&rgba, W, H, 2.0, 0.0, [50, 50, 50, 80], &[]).is_none());
+        assert!(lift(&rgba[4..], W, H, 2.0, 0.0, [50, 50, 100, 80], &[]).is_none());
     }
 
     /// The letters of a stamp keep the white between them where a stroke ran across: it was filled as well.
@@ -907,6 +980,10 @@ mod tests {
         for (line, n) in (0..3).flat_map(|line| (0..4).map(move |n| (line, n))) {
             let [x0, y0, x1, y1] = word(line, n);
             (x0..x1 - 5).step_by(9).for_each(|x| fill(&mut page, [x, y0, x + 5, y1], black));
+            if (line, n) == (0, 1) {
+                // Letters that run together.
+                fill(&mut page, [x0, y0 + 6, x1 - 5, y0 + 9], black);
+            }
         }
         // The third word was not read.
         let words: Vec<Box4> = [0, 1, 3].map(|n| word(1, n)).map(|b| [b[0] - 1, b[1] - 2, b[2] + 1, b[3] + 2]).to_vec();
@@ -949,5 +1026,21 @@ mod tests {
         fill(&mut page, [60, 92, 220, 102], [20, 20, 20]);
         let (left, _) = lifted(&page, [0, 89, 300, 105]);
         assert!(close_to(left[97 * W + 140], [253; 3]), "{:?}", left[97 * W + 140]);
+    }
+
+    /// A line in black that ends in an underlined blue link: the dots of its letters are no print beside a hand.
+    #[test]
+    fn the_dots_of_a_line_with_a_link_go_along() {
+        let (black, blue) = ([25, 25, 30], [40, 75, 190]);
+        let mut page = sheet();
+        for n in 0..12 {
+            let (x, ink) = (30 + n * 20, if n < 6 { black } else { blue });
+            fill(&mut page, [x, 100, x + 5, 122], ink);
+            fill(&mut page, [x, 91, x + 4, 95], ink);
+        }
+        fill(&mut page, [150, 119, 255, 122], blue);
+        let (left, ink) = lifted(&page, [26, 88, 262, 124]);
+        let clean = (84..118).all(|y| (20..270).all(|x| close_to(left[y * W + x], [253; 3])));
+        assert!(clean && (0..12).all(|n| !close_to(ink[93 * W + 31 + n * 20], [255; 3])), "every dot goes along");
     }
 }

@@ -1276,6 +1276,24 @@ struct BlockPlan<'a> {
     underline: bool,
 }
 
+/// Gives the line round letters drawn heavier, in the colour they are filled with, the colour `to` as well. An outline
+/// of another colour stays.
+pub(crate) fn recolour_edge(state: &mut TextState, to: [f64; 3]) {
+    let same = |a: &[Op], b: &[Op]| a.len() == 1 && b.len() == 1 && a.iter().zip(b).all(|(a, b)| a.operands == b.operands);
+    if state.render_mode == 2 && same(&state.stroke, &state.fill) {
+        state.stroke = vec![Op::new("RG", to.map(pdfcraft_content::num).to_vec())];
+    }
+}
+
+/// How wide a line round letters of `high` points, drawn `scale` times their width, makes their strokes as thick as
+/// the scan prints them ([`BlockStyle::print`]). `None` when they are already, or when the scan's are so much thicker
+/// that it is another weight or something else that was measured.
+pub(crate) fn heavier([printed, stem]: [f64; 2], high: f64, scale: f64) -> Option<f64> {
+    let own = stem * high * scale;
+    let more = printed - own;
+    (own > 0.0 && more > own * 0.08 && more < own * 0.7).then(|| more.min(high * 0.06))
+}
+
 fn block_ops(
     plan: &BlockPlan<'_>,
     writer: &LineWriter<'_>,
@@ -1292,10 +1310,22 @@ fn block_ops(
         ops.push(Op::new("cm", vec![n(1.0), n(0.0), n(0.0), n(1.0), n(ax), n(ay)]));
         ctm = Matrix([1.0, 0.0, 0.0, 1.0, ax, ay]).then(&ctm);
     }
-    // Painted as the paragraph was, including what its text object set before the first show.
-    ops.extend(plan.state.paint_ops(plan.after, ctm.0));
-    ops.push(Op::new("BT", vec![]));
     let mut state = plan.state.clone();
+    if let Some(colour) = plan.style.color {
+        recolour_edge(&mut state, colour);
+    }
+    let high = plan.size * plan.emit.k;
+    if let (Some([r, g, b]), Some(more)) =
+        (plan.style.color, plan.style.print.filter(|_| plan.block.invisible).and_then(|p| heavier(p, high, state.scale)))
+    {
+        let unit = (ctm.0[0] * ctm.0[3] - ctm.0[1] * ctm.0[2]).abs().sqrt();
+        state.stroke = vec![Op::new("RG", vec![n(r), n(g), n(b)])];
+        state.line_width = Some(more / unit.max(1e-6));
+        state.render_mode = 2;
+    }
+    // Painted as the paragraph was, including what its text object set before the first show.
+    ops.extend(state.paint_ops(plan.after, ctm.0));
+    ops.push(Op::new("BT", vec![]));
     state.word_spacing = 0.0;
     // The font the next run is shown in: the one the BT sets, until a run of another fallback subset.
     let mut cursor = LineCursor { x: 0.0, y: 0.0, tw_set: 0.0, shown_font: show_font.clone() };

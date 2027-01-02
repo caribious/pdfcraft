@@ -24,6 +24,8 @@ pub(crate) struct Scan {
     /// The type the words are printed in: with serifs or without, bold or not. `None` when the text
     /// layer says it itself (one set in a standard face), or the scan doesn't tell.
     pub(crate) face: Option<(pdfcraft_edit::Family, bool, bool)>,
+    /// How thick the strokes of its letters are printed, in points.
+    pub(crate) stroke: Option<f64>,
 }
 
 /// Device pixels per point the type is read at: 300 dpi, where a serif's foot is still a few pixels.
@@ -60,14 +62,14 @@ fn commonest(ring: &[[f64; 3]], luma: impl Fn(&[f64; 3]) -> f64) -> Option<[f64;
 }
 
 /// The type the one-row paragraph `b` is printed in, told from its strokes and, for serifs, those of
-/// the lines of `blocks` round it.
+/// the lines of `blocks` round it; and whether those had enough letters to go by.
 fn face(
     renderer: &mut PageRenderer,
     info: &PageInfo,
     page: usize,
     b: &TextBlock,
     blocks: &[TextBlock],
-) -> Option<(pdfcraft_edit::Family, bool, bool)> {
+) -> Option<((pdfcraft_edit::Family, bool, bool), bool)> {
     use pdfcraft_ocr::ink;
     let word = view_box(info, b.rect)?;
     let apart = |r: &[f32; 4]| (r[1] - word[3]).max(word[1] - r[3]).max(0.0);
@@ -96,7 +98,8 @@ fn face(
     let own = measure(word)?;
     let bold = ink::is_bold(b.text.trim(), &own);
     // A bold stroke is about as wide as its foot, so bold lines tell little: they only count where
-    // no others do. A bold heading follows the text round it.
+    // no others do. A bold heading follows the text round it. So do figures: those of a sans face have feet of
+    // their own (1, 2, 4, 7).
     let (mut regular, mut heavy) = ((0, 0), (0, 0));
     let lines = std::iter::once((b.text.as_str(), word)).chain(near.iter().map(|(_, text, r)| (*text, *r)));
     for (text, r) in lines {
@@ -105,15 +108,62 @@ fn face(
         }
         if let Some(found) = measure(r) {
             let (feet, plain) = ink::stroke_ends(&image, &found);
-            let count = if ink::is_bold(text.trim(), &found) { &mut heavy } else { &mut regular };
+            let tells = text.contains(char::is_alphabetic) && !ink::is_bold(text.trim(), &found);
+            let count = if !tells { &mut heavy } else { &mut regular };
             *count = (count.0 + feet, count.1 + plain);
         }
     }
-    let (feet, plain) = if regular.0 + regular.1 >= LEAST_ENDS { regular } else { heavy };
+    let sure = regular.0 + regular.1 >= LEAST_ENDS;
+    let (feet, plain) = if sure { regular } else { heavy };
     let ends = feet + plain;
     let serif = ends >= LEAST_ENDS && feet as f64 >= ends as f64 * SERIF_FROM;
     let family = if serif { pdfcraft_edit::Family::Times } else { pdfcraft_edit::Family::Helvetica };
-    Some((family, bold, false))
+    Some(((family, bold, false), sure))
+}
+
+/// How many pixels high type is at least where its strokes are measured.
+const STROKE_SIZE: f32 = 80.0;
+
+/// How thick the strokes of `b` are printed, in points, across the way it reads.
+fn stroke(renderer: &mut PageRenderer, info: &PageInfo, page: usize, b: &TextBlock) -> Option<f64> {
+    let word = view_box(info, b.rect)?;
+    // Small print is looked at closer: a stroke of four pixels is measured a quarter off.
+    let scale = (STROKE_SIZE / b.size.max(1.0) as f32).clamp(TYPE_SCALE, 4.0 * TYPE_SCALE);
+    let at = |v: f32, max: f32| (v * scale).clamp(0.0, max * scale).floor() as u32;
+    let (x, y) = (at(word[0] - 2.0, info.width), at(word[1] - 2.0, info.height));
+    let (w, h) = (at(word[2] + 2.0, info.width).checked_sub(x)?, at(word[3] + 2.0, info.height).checked_sub(y)?);
+    if w == 0 || h == 0 || w as f32 * h as f32 > MAX_PIXELS {
+        return None;
+    }
+    let shot = renderer.render(RenderRequest { page, scale, tile: Some(Tile { x, y, w, h }), ..Default::default() });
+    if shot.error.is_some() {
+        return None;
+    }
+    let (rise, run) = b.rotation.to_radians().sin_cos();
+    let centre = [(b.rect[0] + b.rect[2]) / 2.0, (b.rect[1] + b.rect[3]) / 2.0];
+    let [from, to] = [centre, [centre[0] + run, centre[1] + rise]].map(|[x, y]| info.user_to_view_f64(x, y));
+    // Runs of ink are measured along a row of pixels: text that runs down is laid on its side.
+    let down = (to[1] - from[1]).abs() > (to[0] - from[0]).abs();
+    let (wide, high) = (shot.width as usize, shot.height as usize);
+    let (w, h, rgba) = if down {
+        let pixels = (0..wide).flat_map(|x| (0..high).map(move |y| (y * wide + x) * 4));
+        (shot.height, shot.width, pixels.filter_map(|i| shot.rgba.get(i..i + 4)).flatten().copied().collect())
+    } else {
+        (shot.width, shot.height, shot.rgba.to_vec())
+    };
+    let image = pdfcraft_ocr::OcrImage::new(w, h, rgba).ok()?;
+    let found = pdfcraft_ocr::ink::measure(&image, [0.0, 0.0, w as f32, h as f32])?;
+    Some(f64::from(found.stroke / scale))
+}
+
+/// `b` cut down to the words of it `draft` doesn't have: a blue link at the end of a black line is changed in its own
+/// colour. All of it when they can't be told apart.
+fn changed_part(cos: &pdfcraft_cos::Document, page: usize, b: &TextBlock, draft: &str) -> TextBlock {
+    let kept: std::collections::HashSet<&str> = draft.split_whitespace().collect();
+    let lines = pdfcraft_edit::text_lines(cos, page).unwrap_or_default();
+    let words = b.lines.iter().filter_map(|i| lines.get(*i)).filter(|l| l.text.split_whitespace().any(|word| !kept.contains(word)));
+    let rect = words.map(|l| l.rect).reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])]);
+    TextBlock { rect: rect.unwrap_or(b.rect), ..b.clone() }
 }
 
 /// The working file as it is: written out only if the document holds unsaved changes, which
@@ -165,7 +215,7 @@ pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b
         .filter(|l| !l.text.trim().is_empty())
         .filter_map(|l| Some(boxed(view_box(info, l.rect)?)))
         .collect();
-    let found = crate::scan_ink::lift(&shot.rgba, shot.width as usize, shot.height as usize, turn, boxed(word), &words);
+    let found = crate::scan_ink::lift(&shot.rgba, shot.width as usize, shot.height as usize, scale, turn, boxed(word), &words);
     let Some(found) = found else { return Some(None) };
     let [x0, y0, x1, y1] = found.area;
     let (wide, high) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);
@@ -181,10 +231,12 @@ pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b
 
 /// The colours and type of invisible paragraph `b` on `page`, or `None` when the paragraph is
 /// visible text or the page can't be read.
-pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock, blocks: &[TextBlock]) -> Option<Scan> {
+pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b: &TextBlock, blocks: &[TextBlock], draft: &str) -> Option<Scan> {
     if !b.invisible {
         return None;
     }
+    let whole = b;
+    let b = &changed_part(cos, page, b, draft);
     // The word's box in view space (points, y down).
     let [x0, y0, x1, y1] = view_box(info, b.rect)?;
     let area = [x0 - RING, y0 - RING, x1 + RING, y1 + RING];
@@ -238,8 +290,15 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     };
     let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
     let standard = ["Helvetica", "Times", "Courier"].iter().any(|name| b.base_font.starts_with(name));
-    let face = if standard || b.rows.len() != 1 { None } else { face(&mut renderer, info, page, b, blocks) };
-    Some(Scan { paper, ink, face })
+    // A scanner's own layer puts a line of figures in Times among lines it has in Helvetica: of those the
+    // scan is asked as well, as far as the letters round them tell.
+    let figures = !b.text.contains(char::is_alphabetic) && ["Helvetica", "Times-Roman"].contains(&b.base_font.as_str());
+    let face = if (standard && !figures) || b.rows.len() != 1 {
+        None
+    } else {
+        face(&mut renderer, info, page, whole, blocks).filter(|(_, sure)| *sure || !standard).map(|(face, _)| face)
+    };
+    Some(Scan { paper, ink, face, stroke: stroke(&mut renderer, info, page, b) })
 }
 
 #[cfg(test)]

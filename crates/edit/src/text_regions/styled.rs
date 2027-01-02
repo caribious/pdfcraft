@@ -2701,6 +2701,15 @@ pub(crate) fn rewrite_styled_block(
     };
     let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, &changed_faces, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
+    // A row of dots a scan's layer has as one stop is drawn as wide as the row: what is typed for it gets the
+    // shape of its type.
+    for (index, factor) in &mut calibration {
+        let Some(source) = lines.get(*index).filter(|l| l.hides() && !l.text.contains(char::is_alphanumeric)) else { continue };
+        let drawn = source.origin.state.scale * across(source) * *factor;
+        if drawn > 1.5 {
+            *factor /= drawn;
+        }
+    }
     // The room a space takes over its own width, in points.
     let mut room: HashMap<usize, f64> = HashMap::new();
     for (index, line) in lines.iter().enumerate().filter(|(index, _)| phrase_size.is_none() && !gap_lines.contains(index)) {
@@ -2945,7 +2954,15 @@ pub(crate) fn rewrite_styled_block(
                 state.word_spacing += wider;
             }
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
+                crate::text::recolour_edge(&mut state, [r, g, b]);
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
+                let high = size_of(source, item.1) * source.origin.k;
+                if let Some(more) = style.print.filter(|_| source.hides()).and_then(|print| crate::text::heavier(print, high, state.scale)) {
+                    let unit = (o.ctm[0] * o.ctm[3] - o.ctm[1] * o.ctm[2]).abs().sqrt();
+                    state.stroke = vec![Op::new("RG", vec![n(r), n(g), n(b)])];
+                    state.line_width = Some(more / unit.max(1e-6));
+                    state.render_mode = 2;
+                }
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;

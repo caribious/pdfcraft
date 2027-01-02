@@ -88,8 +88,8 @@ pub(crate) use lines::{page_dict, show_side_effects};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
 pub(crate) use rewrite::{
-    drawn_again, drawn_at, paragraph_ops, reveal_ops, selectable_blocks, shadow_of, shadowed, show_starts, struck_again, struck_beside,
-    translate_blocks,
+    drawn_again, drawn_at, heavier, paragraph_ops, recolour_edge, reveal_ops, selectable_blocks, shadow_of, shadowed, show_starts, struck_again,
+    struck_beside, translate_blocks,
 };
 #[cfg(test)]
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};

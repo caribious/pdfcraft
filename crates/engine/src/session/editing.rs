@@ -9,6 +9,10 @@ use super::{
 use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
+/// How thick the strokes of the standard faces are in regular and in bold type, as the scan's are measured (em).
+const STEM: f64 = 0.1;
+const BOLD_STEM: f64 = 0.158;
+
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
 fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_render::DocInfo, edit: Edit) -> Option<Edit> {
     // Rewriting an OCR word (invisible text over a scan) also hides the scanned word: cover it
@@ -35,7 +39,7 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 && let Ok(blocks) = editor.text_blocks(page)
                 && let Some(b) = blocks.get(block).filter(|b| b.invisible).cloned()
                 && let Some(scan) =
-                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b, &blocks))
+                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b, &blocks, &text))
                         .flatten()
             {
                 style.cover = Some(scan.paper);
@@ -50,6 +54,8 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
                 if style.family.is_none() && style.resource.is_none() && style.ranges.is_empty() && style.bold.is_none() {
                     style.family = scan.face;
                 }
+                let bold = style.family.map_or_else(|| b.base_font.contains("Bold"), |(_, bold, _)| bold);
+                style.print = scan.stroke.map(|printed| [printed, if bold { BOLD_STEM } else { STEM }]);
             }
             Edit::EditTextBlock { page, block, text, style }
         }

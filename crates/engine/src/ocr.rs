@@ -1170,16 +1170,23 @@ impl OcrShot {
         // text too large and then squeezed it to the word's width, and an edit redrew it so.
         // A table border read as a word ("|") is no word: it would join the words beside it.
         let image = self.image.as_ref();
+        let boxes: Vec<[f32; 4]> = fresh.iter().map(|w| w.rect).collect();
         let found: Vec<(pdfcraft_ocr::Word, Option<pdfcraft_ocr::ink::Ink>)> = fresh
             .into_iter()
             .filter(|w| !image.is_some_and(|image| pdfcraft_ocr::ink::is_rule(image, w.rect)))
             .map(|w| {
                 let text = pdfcraft_ocr::accents::known(&w.text).unwrap_or_else(|| w.text.clone());
-                (pdfcraft_ocr::Word { text, ..w.clone() }, image.and_then(|image| pdfcraft_ocr::ink::measure(image, w.rect)))
+                (
+                    pdfcraft_ocr::Word { text, ..w.clone() },
+                    image.and_then(|image| pdfcraft_ocr::ink::measure(image, pdfcraft_ocr::ink::whole(image, w.rect, &boxes))),
+                )
             })
             .collect();
         // The type is told from the lines round a word too, an inch and a quarter either way.
-        let inked: Vec<_> = found.iter().filter_map(|(w, ink)| ink.map(|ink| (ink, pdfcraft_ocr::ink::is_bold(&w.text, &ink)))).collect();
+        let inked: Vec<_> = found
+            .iter()
+            .filter_map(|(w, ink)| ink.map(|ink| (ink, pdfcraft_ocr::ink::is_bold(&w.text, &ink), w.text.contains(char::is_alphabetic))))
+            .collect();
         let mut serifs = image.map(|image| pdfcraft_ocr::ink::serifs(image, &inked, 90.0 * scale)).unwrap_or_default().into_iter();
         let leant: Vec<_> = found.iter().filter_map(|(w, ink)| ink.map(|ink| (ink, w.text.as_str()))).collect();
         let mut italics = image.map(|image| pdfcraft_ocr::ink::italics(image, &leant)).unwrap_or_default().into_iter();

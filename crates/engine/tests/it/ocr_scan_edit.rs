@@ -348,6 +348,11 @@ fn a_scanned_word_still_moves_after_another_was_replaced() {
 /// A page of `lines` in `face`, the first in `bold`, scanned, with the text layer another scanner makes: invisible text
 /// in a font without letters, which says nothing of the type on the page.
 fn foreign_scan(face: &str, bold: &str, lines: &[&str]) -> Vec<u8> {
+    foreign_scan_in(face, bold, lines, "GlyphLessFont")
+}
+
+/// [`foreign_scan`] with its text layer in `layer_face`.
+fn foreign_scan_in(face: &str, bold: &str, lines: &[&str], layer_face: &str) -> Vec<u8> {
     let pdf = |objects: &[Vec<u8>]| {
         let mut pdf = b"%PDF-1.4\n".to_vec();
         let mut offsets = Vec::new();
@@ -394,7 +399,7 @@ fn foreign_scan(face: &str, bold: &str, lines: &[&str]) -> Vec<u8> {
         format!("<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {len} >>\nstream\n");
     let image = [dict.as_bytes(), &grey, b"\nendstream"].concat();
     let layer = format!("q {W} 0 0 {H} 0 0 cm /I Do Q\n{}", text(3));
-    pdf(&objects(layer.into_bytes(), ["GlyphLessFont"; 2], Some(image)))
+    pdf(&objects(layer.into_bytes(), [layer_face; 2], Some(image)))
 }
 
 /// A word changed on a page another scanner read is set in the type the page is printed in: with
@@ -415,6 +420,82 @@ fn a_word_on_a_foreign_scan_keeps_the_type_of_the_page() {
             assert_eq!(fonts, [want], "{face}: {from}");
         }
     }
+}
+
+/// A scanner's layer that has a line of figures in Times on a page without serifs: the letters round it tell better.
+#[test]
+fn figures_a_scanner_put_in_another_face_follow_the_letters_round_them() {
+    let lines =
+        ["Report of the meeting in the main building", "Present are the chairman and the minister", "After that the hall is opened", "1427 4171"];
+    for (face, bold, layer) in [("Helvetica", "Helvetica-Bold", "Times-Roman"), ("Times-Roman", "Times-Bold", "Helvetica")] {
+        let mut s = Session::new();
+        let id = s.open("scan.pdf", None, std::sync::Arc::new(foreign_scan_in(face, bold, &lines, layer)), None).unwrap();
+        let block = s.get(id).unwrap().text_blocks(0).iter().position(|b| b.text.contains("4171")).unwrap();
+        s.apply(id, Edit::EditTextBlock { page: 0, block, text: "1427 4178".into(), style: Default::default() }).unwrap();
+        let fonts: Vec<_> = s.get(id).unwrap().text_lines(0).into_iter().filter(|l| l.text.contains("4178")).map(|l| l.base_font).collect();
+        assert_eq!(fonts, [face], "the layer said {layer}");
+    }
+}
+
+/// The ink of print spreads: a word changed in heavy bold came out thinner than the words beside it, though in bold.
+/// It is drawn as heavy, keeps to that when it is changed again, and its line takes the colour it is given.
+#[test]
+fn a_word_among_heavy_print_is_as_heavy() {
+    let lines = ["Report of the meeting in the main building", "Present are the chairman and the minister"];
+    let share = |heavy: bool, again: Option<[f64; 3]>| {
+        let mut s = Session::new();
+        let plain = foreign_scan_in("Helvetica", "Helvetica-Bold", &lines, "Helvetica-Bold");
+        let id = s.open("scan.pdf", None, std::sync::Arc::new(if heavy { spread(&plain) } else { plain }), None).unwrap();
+        let change = |s: &mut Session, from: &str, to: &str, color| {
+            let (block, text) = s
+                .get(id)
+                .unwrap()
+                .text_blocks(0)
+                .iter()
+                .enumerate()
+                .find(|(_, b)| b.text.contains(from))
+                .map(|(i, b)| (i, b.editor_text.replace(from, to)))
+                .unwrap();
+            s.apply(id, Edit::EditTextBlock { page: 0, block, text, style: pdfcraft_engine::BlockStyle { color, ..Default::default() } }).unwrap();
+        };
+        change(&mut s, "meeting", "holding", None);
+        if again.is_some() {
+            change(&mut s, "holding", "holdong", again);
+        }
+        let line = s.get(id).unwrap().text_lines(0).into_iter().find(|l| l.text.contains("hold")).unwrap();
+        let [x0, y0, x1, y1] = line.rect;
+        let page = PageRenderer::new(s.get(id).unwrap().bytes.clone(), Default::default()).render(RenderRequest {
+            page: 0,
+            scale: 6.0,
+            ..Default::default()
+        });
+        let (mut on, mut all) = (0usize, 0usize);
+        for y in ((H - y1) * 6.0) as usize..((H - y0) * 6.0) as usize {
+            for x in (x0 * 6.0) as usize..(x1 * 6.0) as usize {
+                all += 1;
+                on += usize::from(page.rgba[(y * page.width as usize + x) * 4] < 128);
+            }
+        }
+        on as f64 / all as f64
+    };
+    let (plain, heavy, again) = (share(false, None), share(true, None), share(true, Some([0.0; 3])));
+    assert!(heavy > plain * 1.12, "as heavy as the print round it: {heavy} vs {plain}");
+    assert_eq!(share(true, Some([1.0, 0.0, 0.0])), 0.0, "all of it in the new colour");
+    assert!((again - heavy).abs() < heavy * 0.08, "and still so when changed again: {again} vs {heavy}");
+}
+
+/// The scan `pdf` of [`foreign_scan_in`] with every dark spot a pixel wider on all sides.
+fn spread(pdf: &[u8]) -> Vec<u8> {
+    let (w, h) = ((W * SCALE).round() as usize, (H * SCALE).round() as usize);
+    let at = |needle: &[u8], from: usize| pdf[from..].windows(needle.len()).position(|p| p == needle).unwrap() + from;
+    let start = at(b"stream\n", at(b"/Subtype /Image", 0)) + 7;
+    let mut out = pdf.to_vec();
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            out[start + y * w + x] = (y - 1..=y + 1).flat_map(|y| (x - 1..=x + 1).map(move |x| y * w + x)).map(|i| pdf[start + i]).min().unwrap();
+        }
+    }
+    out
 }
 
 /// How many pixels of the page differ between the box `from` of `a` and the box `shift` points away in `b`.
