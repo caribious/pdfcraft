@@ -2589,6 +2589,25 @@ pub(crate) fn rewrite_styled_block(
             line.rect = turned_bounds(axes, line.rect);
             (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
         }
+    } else if block.invisible && !source_first.upright() {
+        // A scan's words on a page on its side are laid out along their baseline: by the box they have on
+        // the page a word's width was its height, and it was squeezed to that and set beside its line.
+        let (dx, dy) = source_first.direction();
+        let along = |line: &TextLine| {
+            let (x, y) = line.direction();
+            x * dx + y * dy > 0.9998
+        };
+        if block.lines.iter().filter_map(|i| lines.get(*i)).all(along) {
+            axes = Matrix([dx, -dy, dy, dx, 0.0, 0.0]);
+            crop = turned_bounds(axes, crop);
+            if let Some(rect) = block.lines.iter().filter_map(|i| lines.get(*i)).map(TextLine::frame_rect).reduce(crate::text::union) {
+                layout_block.to_mut().rect = rect;
+            }
+            for line in &mut styled.lines {
+                line.rect = if along(line) { line.frame_rect() } else { turned_bounds(axes, line.rect) };
+                (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
+            }
+        }
     }
     // A space with room of its own (after a list's number, before a tab stop) is a line of its own.
     let own_gaps = if axes.0 == Matrix::IDENTITY.0 {

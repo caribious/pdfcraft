@@ -278,6 +278,8 @@ pub struct PlacedWord {
 pub struct Look {
     /// Serif type ([`ink::is_serif`]): set in Times rather than Helvetica.
     pub serif: bool,
+    /// Leant over ([`ink::italics`]): set in the face's italic.
+    pub italic: bool,
     /// Space (em) after each letter beyond what the face sets ([`ink::spacing`]), as on a name
     /// painted with its capitals spaced out: set as character spacing rather than by stretching
     /// the letters to the word's width.
@@ -400,16 +402,20 @@ pub(crate) fn ink_extent_in(text: &str, serif: bool) -> (f64, f64) {
 
 /// The standard font a WinAnsi word is set in: its resource name and its metrics.
 fn face(word: &PlacedWord) -> (&'static str, pdfcraft_fonts::Std14) {
-    face_of(word.bold, word.look.serif)
+    face_of(word.bold, word.look.serif, word.look.italic)
 }
 
-/// The text layer's font resource and metrics for bold and serif type.
-pub fn face_of(bold: bool, serif: bool) -> (&'static str, pdfcraft_fonts::Std14) {
-    match (serif, bold) {
-        (false, false) => ("PCHelv", pdfcraft_fonts::Std14::Helvetica),
-        (false, true) => ("PCHelvB", pdfcraft_fonts::Std14::HelveticaBold),
-        (true, false) => ("PCTimes", pdfcraft_fonts::Std14::TimesRoman),
-        (true, true) => ("PCTimesB", pdfcraft_fonts::Std14::TimesBold),
+/// The text layer's font resource and metrics for bold, serif and italic type.
+pub fn face_of(bold: bool, serif: bool, italic: bool) -> (&'static str, pdfcraft_fonts::Std14) {
+    match (serif, bold, italic) {
+        (false, false, false) => ("PCHelv", pdfcraft_fonts::Std14::Helvetica),
+        (false, true, false) => ("PCHelvB", pdfcraft_fonts::Std14::HelveticaBold),
+        (false, false, true) => ("PCHelvI", pdfcraft_fonts::Std14::HelveticaOblique),
+        (false, true, true) => ("PCHelvBI", pdfcraft_fonts::Std14::HelveticaBoldOblique),
+        (true, false, false) => ("PCTimes", pdfcraft_fonts::Std14::TimesRoman),
+        (true, true, false) => ("PCTimesB", pdfcraft_fonts::Std14::TimesBold),
+        (true, false, true) => ("PCTimesI", pdfcraft_fonts::Std14::TimesItalic),
+        (true, true, true) => ("PCTimesBI", pdfcraft_fonts::Std14::TimesBoldItalic),
     }
 }
 
@@ -545,7 +551,7 @@ pub fn visible_text_layer_at(words: &[PlacedWord], plan: &pdfcraft_fonts::TextPl
 
 /// Page content that writes `words` as invisible text (rendering mode 3), each word stretched
 /// to its box so selection and search highlight the right place. WinAnsi words are set in
-/// `/PCHelv` (standard Helvetica), or in Helvetica-Bold, Times or Times-Bold as the scan prints
+/// `/PCHelv` (standard Helvetica), or in its bold or italic, or Times and those of it, as the scan prints
 /// them, with the scan's letter spacing as `Tc` ([`Look`]); words with characters beyond WinAnsi are set in the plan's
 /// Type3 fonts, one run per font, with the same exact box fit. Marked content `/OCR` so it can
 /// be told apart from the page's own text.

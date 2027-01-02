@@ -269,6 +269,89 @@ pub fn stroke_ends(image: &OcrImage, ink: &Ink) -> (usize, usize) {
     (feet, plain)
 }
 
+/// How the letters whose ink is `ink` lean to the right (the run for each unit of rise), how much better
+/// their strokes stand over each other with that taken out than as they are, and how much better with an
+/// italic's lean to the right taken out than one to the left.
+fn lean(image: &OcrImage, ink: &Ink) -> (f64, f64, f64) {
+    let Some(g) = Grid::of(image, ink.rect) else { return (0.0, 1.0, 0.0) };
+    let points: Vec<(f64, f64)> = (g.y0..g.y1)
+        .flat_map(|y| (g.x0..g.x1).map(move |x| (x, y)))
+        .filter(|&(x, y)| g.ink(x, y) && !g.on_rule(x, y))
+        .map(|(x, y)| ((x - g.x0) as f64, (g.y1 - y) as f64))
+        .collect();
+    let high = (g.y1 - g.y0) as f64;
+    // The strokes of letters set upright fill few columns high; leant, they spread over more.
+    let sharp = |lean: f64| {
+        let mut columns = vec![0.0f64; (g.x1 - g.x0) as usize + high as usize + 2];
+        for (x, y) in &points {
+            let at = (x - y * lean + high * 0.5).max(0.0);
+            let (whole, part) = (at as usize, at.fract());
+            for (n, share) in [(whole, 1.0 - part), (whole + 1, part)] {
+                if let Some(column) = columns.get_mut(n) {
+                    *column += share;
+                }
+            }
+        }
+        columns.iter().map(|n| n * n).sum::<f64>()
+    };
+    let upright = sharp(0.0).max(1.0);
+    let (by, better) = (-6..=18)
+        .map(|n| f64::from(n) * 0.02)
+        .map(|lean| (lean, sharp(lean) / upright))
+        .fold((0.0, 1.0), |best, of| if of.1 > best.1 { of } else { best });
+    (by, better, (sharp(0.16) - sharp(-0.16)) / upright)
+}
+
+/// Which of `words` (their ink and text) are set in italics: their letters lean by as much as an italic's
+/// do. A word of one or two letters, or whose strokes say neither clearly, is as the nearest word of its
+/// line that does; one that leans a little between two that do not is only crossed by a pen's stroke.
+pub fn italics(image: &OcrImage, words: &[(Ink, &str)]) -> Vec<bool> {
+    let told: Vec<(Option<bool>, bool)> = words
+        .iter()
+        .map(|(ink, text)| {
+            let (by, better, right) = lean(image, ink);
+            // A few letters that lean by themselves (A, V, 7) are no italics, nor is a slanted hand. Round
+            // letters stand as well upright as leant, and then only which way tells.
+            if text.chars().filter(|c| c.is_alphabetic()).count() < 3 {
+                return (None, false);
+            }
+            let leans = (0.11..0.27).contains(&by);
+            match (leans && better >= 1.03) || (by < 0.27 && right >= 0.08) {
+                true => (Some(true), leans && better >= 1.1),
+                false => ((right < 0.05 && by.abs() < 0.08).then_some(false), false),
+            }
+        })
+        .collect();
+    words
+        .iter()
+        .zip(&told)
+        .map(|((ink, _), (own, clearly))| {
+            let [x0, y0, x1, y1] = ink.rect;
+            let high = (y1 - y0).max(1.0);
+            // What the nearest word of its line to either side is.
+            let beside = |left: bool| {
+                words
+                    .iter()
+                    .zip(&told)
+                    .filter_map(|((other, _), (said, _))| Some((other.rect, (*said)?)))
+                    .filter(|(r, _)| r[1].max(y0) + high * 0.4 < r[3].min(y1))
+                    .map(|(r, said)| (if left { x0 - r[2] } else { r[0] - x1 }, said))
+                    .filter(|(away, _)| (-high * 0.3..high * 2.0).contains(away))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+            };
+            let (before, after) = (beside(true), beside(false));
+            match own {
+                Some(true) if !clearly => {
+                    let upright = [before, after].into_iter().flatten().filter(|(_, said)| !said).count();
+                    upright == 0 || [before, after].into_iter().flatten().any(|(_, said)| said)
+                }
+                Some(own) => *own,
+                None => before.into_iter().chain(after).min_by(|a, b| a.0.total_cmp(&b.0)).is_some_and(|(_, said)| said),
+            }
+        })
+        .collect()
+}
+
 /// The space (em) set between `text`'s letters for its ink to be as wide as `ink` when it is set
 /// in `face` at the size its height gives ([`crate::ink_extent_in`]): 0 when the letters stand as
 /// close as the face sets them, or when it is too little to tell from the scan ([`MIN_SPACING`]).
@@ -285,10 +368,11 @@ pub fn spacing(text: &str, ink: &Ink, face: pdfcraft_fonts::Std14, serif: bool) 
     if (MIN_SPACING..=MAX_SPACING).contains(&extra) { extra } else { 0.0 }
 }
 
-/// The face and spacing of the word `text` whose ink is `ink`, in `serif` type or not ([`serifs`]).
-pub fn look(text: &str, ink: &Ink, bold: bool, serif: bool) -> crate::Look {
-    let (_, face) = crate::face_of(bold, serif);
-    crate::Look { serif, spacing: spacing(text, ink, face, serif) }
+/// The face and spacing of the word `text` whose ink is `ink`, in `serif` type or not ([`serifs`])
+/// and leant over or not ([`italics`]).
+pub fn look(text: &str, ink: &Ink, bold: bool, serif: bool, italic: bool) -> crate::Look {
+    let (_, face) = crate::face_of(bold, serif, italic);
+    crate::Look { serif, italic, spacing: spacing(text, ink, face, serif) }
 }
 
 /// Which of `words` (their ink, and whether it is bold) are set in serif type. One word has few strokes
@@ -505,5 +589,29 @@ mod tests {
         assert_eq!(sheet(&[(2, true), (20, false), (20, false)]), [false, false, false], "two feet in a sans one");
         assert_eq!(sheet(&[(20, true), (20, false), (20, false)]), [true, false, false], "a line of its own type keeps it");
         assert_eq!(sheet(&[(3, true)]), [true], "nothing round it: by itself");
+    }
+
+    /// Letters that lean are italics; a word too short to say is as its neighbour on the line.
+    #[test]
+    fn leaning_letters_are_italics_and_a_short_word_follows_its_neighbour() {
+        let mut rgba = vec![255u8; 400 * 120 * 4];
+        let mut stem = |x: usize, y: usize, lean: f64| {
+            for row in 0..30 {
+                let at = x + ((30 - row) as f64 * lean).round() as usize;
+                for x in at..at + 4 {
+                    let o = ((y + row) * 400 + x) * 4;
+                    rgba[o..o + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        };
+        (0..5).for_each(|n| stem(20 + n * 14, 10, 0.2));
+        stem(110, 10, 0.0);
+        (0..5).for_each(|n| stem(20 + n * 14, 70, 0.0));
+        stem(110, 70, 0.2);
+        let image = OcrImage::new(400, 120, rgba).unwrap();
+        let word = |x0: f32, y0: f32, x1: f32| measure(&image, [x0, y0, x1, y0 + 34.0]).unwrap();
+        let words =
+            [(word(16.0, 8.0, 88.0), "illil"), (word(106.0, 8.0, 118.0), "l"), (word(16.0, 68.0, 82.0), "illil"), (word(106.0, 68.0, 124.0), "l")];
+        assert_eq!(italics(&image, &words), [true, true, false, false]);
     }
 }

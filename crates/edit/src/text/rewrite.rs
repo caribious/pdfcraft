@@ -1766,8 +1766,8 @@ pub(crate) fn glyph_rect(line: &TextLine) -> [f64; 4] {
     const LETTER_MARGIN: f64 = 0.08;
     let [x0, y0, x1, y1] = line.frame_rect();
     // The layer's faces: Helvetica, and Times for serif words.
-    let serif = matches!(line.base_font.as_str(), "Times-Roman" | "Times-Bold");
-    let standard = serif || matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold");
+    let serif = matches!(line.base_font.as_str(), "Times-Roman" | "Times-Bold" | "Times-Italic" | "Times-BoldItalic");
+    let standard = serif || matches!(line.base_font.as_str(), "Helvetica" | "Helvetica-Bold" | "Helvetica-Oblique" | "Helvetica-BoldOblique");
     let Some((top, bottom)) = letter_reach_in(&line.text, serif).filter(|_| standard) else { return line.frame_rect() };
     let em = (y1 - y0) / (0.9 + 0.25);
     let base = line.frame_origin().1;

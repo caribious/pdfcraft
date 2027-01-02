@@ -155,13 +155,17 @@ pub(crate) fn lift(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize, b
         return None;
     }
     let inner = |v: f32, from: u32| (v * scale - from as f32).round().max(0.0) as usize;
-    let found = crate::scan_ink::lift(
-        &shot.rgba,
-        shot.width as usize,
-        shot.height as usize,
-        turn,
-        [inner(word[0], x), inner(word[1], y), inner(word[2], x), inner(word[3], y)],
-    );
+    let boxed = |r: [f32; 4]| [inner(r[0], x), inner(r[1], y), inner(r[2], x), inner(r[3], y)];
+    // Each word of a scan's text layer has a box of its own.
+    let lines = pdfcraft_edit::text_lines(cos, page).unwrap_or_default();
+    let words: Vec<_> = b
+        .lines
+        .iter()
+        .filter_map(|i| lines.get(*i))
+        .filter(|l| !l.text.trim().is_empty())
+        .filter_map(|l| Some(boxed(view_box(info, l.rect)?)))
+        .collect();
+    let found = crate::scan_ink::lift(&shot.rgba, shot.width as usize, shot.height as usize, turn, boxed(word), &words);
     let Some(found) = found else { return Some(None) };
     let [x0, y0, x1, y1] = found.area;
     let (wide, high) = (u32::try_from(x1 - x0).ok()?, u32::try_from(y1 - y0).ok()?);

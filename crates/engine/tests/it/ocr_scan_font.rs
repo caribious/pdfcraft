@@ -200,6 +200,45 @@ fn sans_words_have_no_serifs_and_serif_words_do() {
     assert!(missed_serif.len() * 10 <= serif_words * 6, "serif words missed: {} of {serif_words}: {missed_serif:?}", missed_serif.len());
 }
 
+/// Words in the upright and the leaning faces, scanned: no upright one reads as italics, most leaning ones do.
+#[test]
+fn leaning_words_are_italics_and_upright_ones_are_not() {
+    use pdfcraft_ocr::{OcrImage, ink};
+    let words = ["Lantern", "meadow", "HARBOUR", "Number", "village", "Winter", "AVENUE", "quarter", "Yellow", "million"];
+    let (mut wrong, mut missed, mut leaning) = (Vec::new(), Vec::new(), 0);
+    for (font, italic) in [
+        ("Helvetica", false),
+        ("Helvetica-Bold", false),
+        ("Times-Roman", false),
+        ("Times-Bold", false),
+        ("Helvetica-Oblique", true),
+        ("Helvetica-BoldOblique", true),
+        ("Times-Italic", true),
+        ("Times-BoldItalic", true),
+    ] {
+        for (size, dpi) in [(11.0, 300.0), (24.0, 150.0)] {
+            for word in words {
+                let pdf = one_font_pdf(font, &format!("BT /F {size} Tf 20 20 Td ({word}) Tj ET"));
+                let request = RenderRequest { page: 0, scale: (dpi / 72.0) as f32, ..Default::default() };
+                let page = PageRenderer::new(std::sync::Arc::new(pdf), Default::default()).render(request);
+                let scan = super::ocr_scan_edit::scanned_look(page.width, page.height, &page.rgba);
+                let image = OcrImage::new(page.width, page.height, scan).unwrap();
+                let dark = |x: u32, y: u32| image.gray(i64::from(x), i64::from(y)).is_some_and(|g| g < 140);
+                let ys: Vec<u32> = (0..page.height).filter(|&y| (0..page.width).any(|x| dark(x, y))).collect();
+                let xs: Vec<u32> = (0..page.width).filter(|&x| (0..page.height).any(|y| dark(x, y))).collect();
+                let boxed = [xs[0] as f32 - 3.0, ys[0] as f32 - 3.0, xs[xs.len() - 1] as f32 + 4.0, ys[ys.len() - 1] as f32 + 4.0];
+                let found = ink::measure(&image, boxed).unwrap_or_else(|| panic!("{word} not found"));
+                leaning += usize::from(italic);
+                if ink::italics(&image, &[(found, word)]) != [italic] {
+                    if italic { &mut missed } else { &mut wrong }.push(format!("{word} {font} {size}@{dpi}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "upright words read as italics: {wrong:?}");
+    assert!(missed.len() * 5 <= leaning, "italics missed, {} of {leaning}: {missed:?}", missed.len());
+}
+
 /// One line of text in the standard font `font` on a small page.
 fn one_font_pdf(font: &str, content: &str) -> Vec<u8> {
     let objects = [

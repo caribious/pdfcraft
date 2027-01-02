@@ -853,7 +853,8 @@ fn an_edit_of_turned_ocr_text_redraws_only_its_word_and_covers_no_neighbour() {
     let shown: Vec<_> = blocks.iter().filter(|b| !b.invisible).collect();
     assert_eq!(shown.iter().map(|b| b.text.trim()).collect::<Vec<_>>(), ["best"], "only the changed word is drawn");
     let [x0, y0, x1, y1] = shown[0].rect;
-    assert!(x0 > 33.0 && x1 < 49.0 && y1 < 64.5 && y0 > 41.0, "in its own place: {:?}", shown[0].rect);
+    assert!(x0 > 36.0 && x1 < 51.0 && y1 < 64.5 && y0 > 41.0, "in its own place: {:?}", shown[0].rect);
+    assert!(y1 - y0 > 14.0, "as long as its letters are, not as they are high: {:?}", shown[0].rect);
 }
 
 /// Letters a scan's layer sets narrower than they are high: a word in the middle of the page moved
@@ -864,4 +865,18 @@ fn a_centred_ocr_word_set_narrow_stays_in_its_place() {
     s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "HARBOUT".into(), style: Default::default() }).unwrap();
     let [x0, _, x1, _] = s.get(id).unwrap().text_blocks(0)[0].rect;
     assert!(((x0 + x1) / 2.0 - 100.0).abs() < 1.5, "{x0} {x1}");
+}
+
+/// A word the scan sets in italics is written back in italics.
+#[test]
+fn an_italic_ocr_word_stays_italic_when_edited() {
+    for (serif, font) in [(false, "Helvetica-Oblique"), (true, "Times-Italic")] {
+        let mut leant = word("Lantern", 40.0, 90.0, 40.0);
+        leant.look = pdfcraft_ocr::Look { serif, italic: true, ..Default::default() };
+        let (mut s, id) = scanned_with(vec![leant]);
+        s.apply(id, Edit::EditTextBlock { page: 0, block: 0, text: "Lanterns".into(), style: Default::default() }).unwrap();
+        let blocks = s.get(id).unwrap().text_blocks(0);
+        let shown = blocks.iter().find(|b| !b.invisible).unwrap();
+        assert_eq!((shown.text.trim(), shown.base_font.as_str()), ("Lanterns", font));
+    }
 }

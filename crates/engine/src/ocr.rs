@@ -1181,13 +1181,15 @@ impl OcrShot {
         // The type is told from the lines round a word too, an inch and a quarter either way.
         let inked: Vec<_> = found.iter().filter_map(|(w, ink)| ink.map(|ink| (ink, pdfcraft_ocr::ink::is_bold(&w.text, &ink)))).collect();
         let mut serifs = image.map(|image| pdfcraft_ocr::ink::serifs(image, &inked, 90.0 * scale)).unwrap_or_default().into_iter();
+        let leant: Vec<_> = found.iter().filter_map(|(w, ink)| ink.map(|ink| (ink, w.text.as_str()))).collect();
+        let mut italics = image.map(|image| pdfcraft_ocr::ink::italics(image, &leant)).unwrap_or_default().into_iter();
         let words = found
             .iter()
             .map(|(w, ink)| {
                 let Some(ink) = ink else { return PlacedWord::place(w, to_user) };
                 let tight = pdfcraft_ocr::Word { rect: ink.rect, ..w.clone() };
                 let bold = pdfcraft_ocr::ink::is_bold(&w.text, ink);
-                let look = pdfcraft_ocr::ink::look(&w.text, ink, bold, serifs.next().unwrap_or(false));
+                let look = pdfcraft_ocr::ink::look(&w.text, ink, bold, serifs.next().unwrap_or(false), italics.next().unwrap_or(false));
                 PlacedWord { bold, look, ..PlacedWord::place(&tight, to_user) }
             })
             .collect::<Vec<_>>();
